@@ -874,7 +874,7 @@ def _render_session_detail(
             model_pending = (selected_model, selected_effort) != (session_model, session_reasoning)
     session_model_settings = _model_effort_context(
         settings._replace(
-            model=selected_model if selected_model != "Unknown" else settings.model,
+            model=selected_model if selected_model != "Unknown" else "",
             reasoning_effort=selected_effort if selected_effort != "Model default" else "",
         ),
         models_data,

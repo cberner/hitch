@@ -27,6 +27,8 @@ defaults. Service tiers are outside this feature's scope.
   separately from pending settings. Do not interrupt or start a turn to save.
 - `MODEL-interface`: Saving preserves the transcript, selected agent, and draft.
   Display failures in the dialog and successful saves on the session page.
+  The header and dialog use the recorded session model on full and paginated
+  history pages. When the current model is unknown, the dialog prompts for a choice.
   Read-only session pages do not expose mutation controls.
 
 ## Success Criteria

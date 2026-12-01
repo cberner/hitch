@@ -266,7 +266,6 @@ def _metadata_resume_for_inactive_session(
         )
         if history_page is None:
             return None
-        model_config = _stored_model_config_for_session(session_id)
         rollout_data = rollout.SessionDetailData(
             flat_entries=history_page.flat_entries,
             latest_token_usage=token_usage._cached_token_usage_numbers_for_rollout(
@@ -275,7 +274,7 @@ def _metadata_resume_for_inactive_session(
             latest_collaboration_mode=rollout.latest_collaboration_mode_bounded(
                 rollout_path
             ),
-            latest_model_config=model_config,
+            latest_model_config=rollout.latest_model_config(rollout_path),
         )
     else:
         rollout_data = _session_detail_data_for_metadata_resume(rollout_path)
