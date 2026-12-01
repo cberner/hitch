@@ -687,15 +687,23 @@ def _history_collaboration_mode_record(raw: bytes, *, oversized: bool) -> str | 
 def latest_model_config(rollout_path: Path) -> SessionModelConfig | None:
     """Return the model settings from the latest configured rollout turn."""
     try:
-        entries = _iter_rollout_entries_reverse(rollout_path)
-        return next(
-            (
-                config
-                for entry in entries
-                if (config := _model_config_from_entry(entry)) is not None
-            ),
-            None,
-        )
+        with rollout_path.open("rb") as handle:
+            if not handle.seek(0, 2):
+                return None
+            with mmap.mmap(handle.fileno(), 0, access=mmap.ACCESS_READ) as contents:
+                end = len(contents)
+                while end > 0:
+                    start = contents.rfind(b"\n", 0, end) + 1
+                    # Skip transcript bodies without copying or decoding them.
+                    if (
+                        contents.find(b'"turn_context"', start, end) >= 0
+                        or contents.find(b'"thread_settings_applied"', start, end) >= 0
+                    ):
+                        entry = _rollout_entry_from_raw_line(contents[start:end])
+                        if entry is not None and (config := _model_config_from_entry(entry)):
+                            return config
+                    end = start - 1
+        return None
     except OSError as exc:
         logger.warning("failed to read rollout %s: %s", rollout_path, exc)
         return None
@@ -749,26 +757,6 @@ def _model_config_from_entry(entry: dict[str, Any]) -> SessionModelConfig | None
         model=model.strip(),
         reasoning_effort=effort.strip() if isinstance(effort, str) else "",
     )
-
-
-def _iter_rollout_entries_reverse(rollout_path: Path) -> Iterator[dict[str, Any]]:
-    """Read JSONL records newest-first without loading a large rollout twice."""
-    chunk_size = 64 * 1024
-    with rollout_path.open("rb") as handle:
-        handle.seek(0, 2)
-        position = handle.tell()
-        remainder = b""
-        while position:
-            read_size = min(chunk_size, position)
-            position -= read_size
-            handle.seek(position)
-            parts = (handle.read(read_size) + remainder).split(b"\n")
-            remainder = parts[0]
-            for raw in reversed(parts[1:]):
-                if entry := _rollout_entry_from_raw_line(raw):
-                    yield entry
-        if entry := _rollout_entry_from_raw_line(remainder):
-            yield entry
 
 
 def _rollout_entry_from_raw_line(raw: bytes) -> dict[str, Any] | None:

@@ -1,13 +1,13 @@
 <label>
     Model
     {% if model_options %}
-    <select name="model" data-settings-model-select>
+    <select name="model" data-settings-model-select{% if require_model %} required{% endif %}>
         {% for option in model_options %}
-        <option value="{{ option.id }}" {% if option.id == current_model %}selected{% endif %} data-supported-efforts="{{ option.supported_efforts }}">{{ option.display_name }}</option>
+        <option value="{{ option.id }}" {% if option.id == current_model %}selected{% endif %} data-supported-efforts="{{ option.supported_efforts }}">{% if require_model and not option.id %}Unknown — choose a model{% else %}{{ option.display_name }}{% endif %}</option>
         {% endfor %}
     </select>
     {% else %}
-    <input type="text" name="model" value="{{ current_model }}" placeholder="Codex returned no models" autocomplete="off">
+    <input type="text" name="model" value="{{ current_model }}"{% if require_model %} required{% endif %} placeholder="Codex returned no models" autocomplete="off">
     {% endif %}
 </label>
 <label>

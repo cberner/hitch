@@ -16,7 +16,7 @@ from django.urls import reverse
 from hitch.main.management.commands import codex_worker
 from hitch.main.models import CodexInstance, SessionMetadata
 from hitch.main.runtime import codex_pool
-from hitch.main.test.support import _make_model, _setup_codex
+from hitch.main.test.support import _make_model, _rollout_line, _setup_codex
 from hitch.main.test.views_helpers import _basic_session_rollout_lines, _make_rollout
 
 
@@ -117,6 +117,32 @@ class SessionModelTests(TestCase):
         active.save()
         response = self.client.get(url)
         self.assertEqual((response.context["session_model"], response.context["session_reasoning"]), ("second", "high"))
+
+    @patch("hitch.main.views.common._SESSION_HISTORY_MIN_BYTES", 0)
+    @patch("hitch.main.caches._cached_models_for_session_detail")
+    def test_paged_session_shows_recorded_model_after_inherited_turn(self, catalog: MagicMock) -> None:
+        catalog.return_value = self.models
+        CodexInstance.objects.create(pid=1, thread_id="session", model="first", status="completed")
+        CodexInstance.objects.create(pid=2, thread_id="session", status="completed")
+        messages = _basic_session_rollout_lines("Prompt", "Response")
+        path = _make_rollout(self, [
+            _rollout_line("turn_context", {"model": "second", "effort": "high"}),
+            *messages,
+        ])
+        self.metadata.codex_path = str(path)
+        self.metadata.save()
+        url = reverse("session", args=["session"])
+        response = self.client.get(url)
+        self.assertTrue(response.context["history_partial"])
+        self.assertEqual((response.context["session_model"], response.context["session_reasoning"]), ("second", "high"))
+        dialog = response.context["session_model_settings"]
+        self.assertEqual((dialog["current_model"], dialog["current_effort"]), ("second", "high"))
+
+        path.write_text("\n".join(messages))
+        response = self.client.get(url)
+        self.assertEqual(response.context["session_model"], "Unknown")
+        self.assertEqual(response.context["session_model_settings"]["current_model"], "")
+        self.assertContains(response, "Unknown — choose a model")
 
     @patch("hitch.main.caches._cached_models_for_session_detail")
     @patch("hitch.main.views.common.Codex")

@@ -306,7 +306,7 @@
             <h2 id="model-settings-title">Model and effort</h2>
             <p>Applies to this session's main agent. Running turns use changes on subsequent model calls when available.</p>
             {% with model_options=session_model_settings.model_options effort_options=session_model_settings.effort_options current_model=session_model_settings.current_model current_effort=session_model_settings.current_effort %}
-            {% include "_model_effort_fields.html" %}
+            {% include "_model_effort_fields.html" with require_model=True %}
             {% endwith %}
             <p role="alert" data-model-settings-error hidden></p>
             <div class="actions">
