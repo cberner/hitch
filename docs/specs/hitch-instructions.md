@@ -17,6 +17,8 @@ setting, separately from personal/project instructions and user messages.
   in Default mode, or when asynchronous input is unavailable. If neither tool
   is available, ask in plain text. Required answers must precede dependent
   work; unanswered questions never grant permission.
+- Default guidance asks agents to check worker memory headroom before overlapping
+  expensive commands and reduce parallelism after a memory-pressure kill.
 - `HI-editable-default`: Settings expose a prefilled Hitch extra instructions
   field and a Reset to defaults button. An unset value uses the current built-in
   defaults; a custom value replaces them; an explicitly empty value disables
