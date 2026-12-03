@@ -48,6 +48,7 @@ from openai_codex import (
     Sandbox,
     TextInput,
     Thread,
+    TransportClosedError,
     TurnHandle,
 )
 from openai_codex._message_router import MessageRouter, _TurnSubscription
@@ -111,6 +112,7 @@ from hitch.main.runtime.mcp_approval import (
 )
 from hitch.main.runtime.question_transport import QuestionClient, is_user_input_request
 from hitch.main.runtime.question_transport import QuestionCodex as Codex
+from hitch.main.runtime.systemd_isolation import worker_oom_context
 from hitch.main.runtime.turn_errors import CapacityFailureTracker
 from hitch.main.sessions.hitch_instructions import combined_developer_instructions
 from hitch.main.sessions.session_settings import _PLAN_MODE_REASONING_EFFORT
@@ -355,6 +357,8 @@ class Command(BaseCommand):
             instance.status = CodexInstance.STATUS_FAILED
             instance.ended_at = timezone.now()
             instance.error = repr(exc)
+            if isinstance(exc, TransportClosedError) and (context := worker_oom_context(instance.pk)):
+                instance.error = f"{context}\n\n{exc!r}"
             _commit_terminal_status(instance)
             if instance.status == CodexInstance.STATUS_FAILED:
                 resolve_dangling_requests_for_instance(instance.pk)

@@ -94,6 +94,32 @@ def _worker_unit_from_pid_cgroup(
             return match.group(0)
     return None
 
+def worker_oom_context(
+    instance_id: int, *, membership: Path = Path("/proc/self/cgroup"),
+    cgroup_root: Path = Path("/sys/fs/cgroup"),
+) -> str:
+    """Report kernel OOM evidence only from this turn's dedicated cgroup."""
+    try:
+        for line in membership.read_text().splitlines():
+            if not line.startswith("0::/"):
+                continue
+            group = Path(line.removeprefix("0::/"))
+            unit = _WORKER_UNIT_RE.fullmatch(group.name)
+            if not unit or unit["instance_id"] != str(instance_id) or ".." in group.parts:
+                continue
+            directory = cgroup_root / group
+            events = dict(line.split() for line in (directory / "memory.events").read_text().splitlines())
+            if int(events.get("oom_kill", 0)) > 0:
+                return (
+                    "Codex disconnected. Linux recorded an out-of-memory kill in this "
+                    "worker during the turn. Reduce concurrent memory-heavy commands "
+                    "and stop unused background processes before retrying."
+                )
+    except (OSError, ValueError):
+        pass
+    return ""
+
+
 def _reap_scope_cgroup(instance: CodexInstance) -> None:
     """Best-effort kill of a dead systemd worker's cgroup to clear leaked
     grandchildren.

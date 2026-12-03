@@ -27,7 +27,7 @@ from django.core.management import call_command
 from django.test import RequestFactory, SimpleTestCase, TestCase, override_settings
 from django.urls import reverse
 from django.utils import timezone
-from openai_codex import ApprovalMode, Codex, Sandbox, Thread, TurnHandle
+from openai_codex import ApprovalMode, Codex, Sandbox, Thread, TransportClosedError, TurnHandle
 from openai_codex._message_router import MessageRouter
 from openai_codex.client import CodexClient
 from openai_codex.generated.notification_registry import NOTIFICATION_MODELS
@@ -4863,6 +4863,35 @@ class CodexWorkerCommandTests(TestCase):
         instance.refresh_from_db()
         self.assertEqual(instance.status, CodexInstance.STATUS_FAILED)
         self.assertEqual(instance.error, "RuntimeError('boom')")
+
+    def test_disconnected_worker_reports_oom_only_for_its_own_unit(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            instance = self._make_instance(root)
+            unit = root / f"hitch-codex-worker-8db3e65423fd-{instance.pk}.service"
+            unit.mkdir()
+            membership = root / "cgroup"
+            membership.write_text(f"0::/{unit.name}\n")
+
+            def context(pk: int) -> str:
+                return systemd_isolation.worker_oom_context(pk, membership=membership, cgroup_root=root)
+
+            self.assertEqual(context(instance.pk), "")
+            events = unit / "memory.events"
+            events.write_text("max 7\noom_kill 0\n")
+            self.assertEqual(context(instance.pk), "")
+            events.write_text("max 8\noom_kill 1\n")
+            self.assertEqual(context(instance.pk + 1), "")
+            with (
+                patch.object(codex_worker_module, "worker_oom_context", side_effect=context),
+                patch.object(codex_worker_module, "_run_turn", side_effect=TransportClosedError("closed stdout")),
+                self.assertRaises(TransportClosedError),
+            ):
+                call_command("codex_worker", "--instance-id", str(instance.pk))
+            instance.refresh_from_db()
+            self.assertEqual(instance.status, CodexInstance.STATUS_FAILED)
+            self.assertIn("out-of-memory kill", instance.error)
+            self.assertIn("closed stdout", instance.error)
 
     @patch("hitch.main.management.commands.codex_worker.Codex")
     def test_enable_memories_row_sets_app_server_override(
