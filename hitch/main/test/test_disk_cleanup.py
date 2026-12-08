@@ -411,6 +411,22 @@ class DiskCleanupTests(TestCase):
         mock_size.assert_not_called()
         mock_cleanup.assert_not_called()
 
+    def test_recent_under_limit_walk_skips_walk_until_headroom_is_used(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            hitch_home = Path(raw) / ".hitch"
+            hitch_home.mkdir()
+            with (
+                override_settings(HITCH_HOME_DIR=hitch_home, HITCH_MAX_ALLOWED_DISK_SPACE_PERCENT=20),
+                patch("hitch.main.runtime.disk_cleanup._directory_size", return_value=150) as mock_size,
+            ):
+                for used, walks in ((900, 1), (949, 1), (950, 2)):
+                    with patch(
+                        "hitch.main.runtime.disk_cleanup.shutil.disk_usage",
+                        return_value=SimpleNamespace(total=1000, used=used),
+                    ):
+                        self.assertEqual(disk_cleanup.cleanup_hitch_disk_usage_if_needed(), 0)
+                    self.assertEqual(mock_size.call_count, walks)
+
     def test_prunes_only_oversized_finished_event_logs_in_managed_dir(self) -> None:
         with tempfile.TemporaryDirectory() as raw:
             root = Path(raw)
