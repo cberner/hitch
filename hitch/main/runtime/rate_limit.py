@@ -42,6 +42,10 @@ def claim(
     threshold = moment - min_interval
 
     def _claim() -> bool:
+        # Transactions are IMMEDIATE, so check without one first: most callers
+        # lose, and should not take SQLite's write lock just to find that out.
+        if RefreshThrottle.objects.filter(key=key, attempted_at__gt=threshold).exists():
+            return False
         with transaction.atomic():
             # A single UPDATE...WHERE serializes against concurrent writers: the
             # winner flips ``attempted_at`` past the threshold, so a racing
