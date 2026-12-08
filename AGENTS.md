@@ -30,8 +30,6 @@ features; it does not have to be 100%. Expanding a logically related existing te
 way to achieve coverage without bloating the suite.
 
 ## Git commits
-1) git commits should use your human's name and email address for authorship. Add "Assisted-by:" and
-   your agent name at the end of the commit message. In the same style as the
-   [Linux Kernel's coding assistant guidelines](https://github.com/torvalds/linux/blob/master/Documentation/process/coding-assistants.rst).
-2) Make one commit per feature / bug fix when opening a PR. Multiple commits or "fixup" commits are
-   should not be merged to master.
+Make one commit per feature / bug fix when opening a PR.
+Multiple commits or "fixup" commits should not be merged to master.
+Merge commits are not allowed. Always rebase.
