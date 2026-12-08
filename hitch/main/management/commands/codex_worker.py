@@ -541,6 +541,10 @@ def _run_turn(
         # notifications makes event logs grow quadratically with edit volume.
         if event.method == TURN_DIFF_UPDATED_METHOD:
             return
+        # Per-chunk command output is never rendered (the completed item carries
+        # the aggregated output) and can dominate the log for chatty commands.
+        if event.method.startswith("item/") and event.method.endswith("/outputDelta"):
+            return
         _write_event(
             event.method,
             event.payload,
