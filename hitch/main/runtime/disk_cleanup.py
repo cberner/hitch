@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import contextlib
+import json
 import logging
 import os
 import shutil
 import stat
+import time
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -33,6 +36,10 @@ logger = logging.getLogger(__name__)
 DEFAULT_MAX_ALLOWED_DISK_SPACE_PERCENT = 20.0
 LEGACY_DIFF_EVENT_COMPACTION_MIN_BYTES = 512 * 1024 * 1024
 _WORKTREE_DIR_TIMESTAMP_FORMAT = "%Y%m%d%H%M%S"
+# Skip the recursive walk while the partition has grown less than the headroom
+# the last walk found. Workers run this check on every turn end.
+_UNDER_LIMIT_STAMP_NAME = ".disk-usage-under-limit.json"
+_UNDER_LIMIT_STAMP_MAX_AGE_SECONDS = 30 * 60
 
 
 @dataclass(frozen=True)
@@ -75,8 +82,15 @@ def cleanup_hitch_disk_usage_if_needed() -> int:
     # constant-time; the recursive lstat walk below scales with file count.
     if usage.used <= limit_bytes:
         return 0
+    stamp_path = hitch_home / _UNDER_LIMIT_STAMP_NAME
+    if _recently_under_limit(stamp_path, partition_used=usage.used, limit_bytes=limit_bytes):
+        return 0
     used_bytes = _directory_size(hitch_home)
     if used_bytes <= limit_bytes:
+        stamp = {"at": time.time(), "partition_used": usage.used,
+                 "limit_bytes": limit_bytes, "headroom": limit_bytes - used_bytes}
+        with contextlib.suppress(OSError):
+            stamp_path.write_text(json.dumps(stamp), encoding="utf-8")
         return 0
     pruned_event_bytes = _prune_oversized_finished_event_logs()
     if pruned_event_bytes:
@@ -335,6 +349,18 @@ def _validated_max_allowed_percent(raw: str | int | float, *, setting_name: str)
     return value
 
 
+def _recently_under_limit(stamp_path: Path, *, partition_used: int, limit_bytes: int) -> bool:
+    try:
+        stamp = json.loads(stamp_path.read_text(encoding="utf-8"))
+        return bool(
+            stamp["limit_bytes"] == limit_bytes
+            and 0 <= time.time() - stamp["at"] < _UNDER_LIMIT_STAMP_MAX_AGE_SECONDS
+            and partition_used - stamp["partition_used"] < stamp["headroom"]
+        )
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
+
+
 def _hitch_home_dir() -> Path:
     return Path(getattr(settings, "HITCH_HOME_DIR", Path.home() / ".hitch")).expanduser()
 
@@ -350,9 +376,8 @@ def _directory_size(path: Path) -> int:
     # Dedupe by (st_dev, st_ino): managed worktrees share blob data via
     # hardlinks into a common object store, so a naive sum counts each
     # hardlinked file once per worktree it appears in and overcounts real
-    # on-disk usage. Directories always recurse; only their allocated size is
-    # deduped (directories are not hardlinked across the tree in practice, but
-    # treating them uniformly keeps the bookkeeping simple).
+    # on-disk usage. Only multiply-linked files can repeat, so only they are
+    # tracked; keeping every inode costs memory proportional to file count.
     seen: set[tuple[int, int]] = set()
     return _directory_size_inner(path, seen)
 
@@ -363,11 +388,11 @@ def _directory_size_inner(path: Path, seen: set[tuple[int, int]]) -> int:
     except OSError:
         return 0
     key = (stat_result.st_dev, stat_result.st_ino)
-    if key in seen:
-        total = 0
-    else:
+    if stat_result.st_nlink > 1 and not stat.S_ISDIR(stat_result.st_mode):
+        if key in seen:
+            return 0
         seen.add(key)
-        total = _allocated_size(stat_result)
+    total = _allocated_size(stat_result)
     if not stat.S_ISDIR(stat_result.st_mode) or stat.S_ISLNK(stat_result.st_mode):
         return total
     try:
