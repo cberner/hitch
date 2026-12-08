@@ -2,6 +2,7 @@
 
 import subprocess
 import tempfile
+import time
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -145,11 +146,29 @@ def same_repo_or_worktree(cwd: str | Path, repo_path: str | Path, repo_common_di
     repo = _resolved_path(Path(repo_path).expanduser())
     if cwd_path == repo:
         return True
-    expected_common = Path(repo_common_dir) if repo_common_dir else git_common_dir(repo)
-    actual_common = git_common_dir(cwd_path)
+    expected_common = Path(repo_common_dir) if repo_common_dir else _cached_git_common_dir(repo)
+    actual_common = _cached_git_common_dir(cwd_path)
     if expected_common is None or actual_common is None:
         return False
     return _resolved_path(expected_common) == _resolved_path(actual_common)
+
+
+# Matching N sessions against M projects otherwise runs N * M ``git rev-parse``
+# subprocesses; a checkout's common dir does not change within seconds.
+_COMMON_DIR_CACHE_SECONDS = 30.0
+_common_dir_cache: dict[Path, tuple[float, Path | None]] = {}
+
+
+def _cached_git_common_dir(path: Path) -> Path | None:
+    now = time.monotonic()
+    cached = _common_dir_cache.get(path)
+    if cached is not None and now - cached[0] < _COMMON_DIR_CACHE_SECONDS:
+        return cached[1]
+    if len(_common_dir_cache) >= 4096:
+        _common_dir_cache.clear()
+    common = git_common_dir(path)
+    _common_dir_cache[path] = (now, common)
+    return common
 
 
 def _git_output(cwd: Path, args: list[str]) -> str | None:
