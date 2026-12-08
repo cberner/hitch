@@ -21,7 +21,7 @@ import re
 from collections import Counter
 from collections.abc import Iterator
 from contextlib import suppress
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -40,7 +40,16 @@ _SHELL_TOOL_NAMES = frozenset(
         "container.exec",
     }
 )
-_SHELL_FAILURE_PREFIXES = tuple(f"{name} failed for `" for name in sorted(_SHELL_TOOL_NAMES))
+# Legacy wrappers quote the command (`name failed for `cmd`: CreateProcess`);
+# newer Codex omits it (`name failed: CreateProcess`).
+_SHELL_FAILURE_PREFIXES = tuple(
+    prefix
+    for name in sorted(_SHELL_TOOL_NAMES)
+    for prefix in (f"{name} failed for `", f"{name} failed: CreateProcess")
+)
+_DEFAULT_REJECTION_REASON = "Action was rejected by the approval policy."
+# Plain-text exec output header (before "Output:") from newer Codex.
+_PLAIN_EXIT_CODE_RE = re.compile(r"^Process exited with code (-?\d+)$", re.MULTILINE)
 _PLAN_APPROVAL_PROMPT = "Implement the plan."
 _COLLABORATION_MODE_PLAN = "plan"
 _COLLABORATION_MODE_DEFAULT = "default"
@@ -863,10 +872,122 @@ def _normalize_completed_message(entry: dict[str, Any]) -> dict[str, Any]:
             "message": ("\n" if is_user else "").join(parts),
             "phase": item.get("phase"),
             "client_id": item.get("client_id"),
+            "item_id": item.get("id"),
+            "turn_id": payload.get("turn_id"),
             **({"async_question_item_id": item.get("id")}
                if item.get("delivery") == "async" and item.get("questions") else {}),
         },
     }
+
+
+@dataclass
+class _CompletedItems:
+    """Structured ``item_completed`` records that annotate other rollout lines.
+
+    Newer Codex rollouts persist activity only as ``item_completed`` thread
+    items rather than the legacy ``patch_apply_end``/``agent_reasoning``/...
+    events, and record command outcomes there instead of in tool output text.
+    """
+
+    commands: dict[str, dict[str, Any]] = field(default_factory=dict)
+    file_change_ids: set[str] = field(default_factory=set)
+    legacy_activity_by_turn: dict[int, set[str]] = field(default_factory=dict)
+    compaction_turn_ids: set[str] = field(default_factory=set)
+    # AgentMessage id -> plan text, for plans whose prose preface completes
+    # after the Plan item; the plan renders after that preface instead.
+    plans_by_preface_id: dict[str, str] = field(default_factory=dict)
+    deferred_plans_by_turn: dict[int, set[str]] = field(default_factory=dict)
+
+    def legacy_activity(self, turn_idx: int) -> set[str]:
+        return self.legacy_activity_by_turn.get(turn_idx, set())
+
+
+# Thread item type -> legacy event carrying the same activity. A turn that
+# still has the legacy event keeps rendering from it, so nothing doubles up.
+_LEGACY_ACTIVITY_EVENTS = {
+    "Reasoning": "agent_reasoning",
+    "WebSearch": "web_search_end",
+    "FileChange": "patch_apply_end",
+    "ContextCompaction": "context_compacted",
+}
+_PROPOSED_PLAN_BLOCK_RE = re.compile(r"<proposed_plan>(.*?)</proposed_plan>", re.DOTALL)
+
+
+def _completed_items(lines: list[dict[str, Any]]) -> _CompletedItems:
+    index = _CompletedItems()
+    user_turn_ids: set[str] = set()
+    compaction_turn_ids: set[str] = set()
+    plan_positions: dict[tuple[int, str], int] = {}
+    agent_positions: dict[str, tuple[int, int]] = {}
+    preface_plans: list[tuple[int, str, str]] = []
+    for position, (turn_idx, entry) in enumerate(_lines_with_turn_indices(lines)):
+        payload = entry.get("payload") or {}
+        payload_type = payload.get("type")
+        if entry.get("type") == "response_item":
+            if payload_type == "message" and payload.get("role") == "assistant":
+                message_id = payload.get("id")
+                split = _split_proposed_plan(_response_message_text(payload.get("content")))
+                if isinstance(message_id, str) and split is not None:
+                    preface_plans.append((turn_idx, message_id, split[1]))
+            continue
+        if entry.get("type") != "event_msg":
+            continue
+        if isinstance(payload_type, str) and payload_type in _LEGACY_ACTIVITY_EVENTS.values():
+            index.legacy_activity_by_turn.setdefault(turn_idx, set()).add(payload_type)
+            continue
+        if payload_type == "user_message":
+            turn_id = payload.get("turn_id")
+            if isinstance(turn_id, str):
+                user_turn_ids.add(turn_id)
+            continue
+        if payload_type == "agent_message":
+            item_id = payload.get("item_id")
+            if isinstance(item_id, str):
+                agent_positions[item_id] = (turn_idx, position)
+            continue
+        item = payload.get("item")
+        if payload_type != "item_completed" or not isinstance(item, dict):
+            continue
+        item_type = item.get("type")
+        item_id = item.get("id")
+        if item_type == "CommandExecution" and isinstance(item_id, str):
+            index.commands[item_id] = item
+        elif item_type == "FileChange" and isinstance(item_id, str):
+            index.file_change_ids.add(item_id)
+        elif item_type == "ContextCompaction" and isinstance(payload.get("turn_id"), str):
+            compaction_turn_ids.add(payload["turn_id"])
+        else:
+            plan_text = _completed_plan_text(payload)
+            if plan_text is not None:
+                plan_positions.setdefault((turn_idx, plan_text), position)
+    # A compaction that ran as its own task (no user message) may record its
+    # summary as an assistant message; that summary is not a reply.
+    index.compaction_turn_ids = compaction_turn_ids - user_turn_ids
+    for turn_idx, message_id, plan_text in preface_plans:
+        plan_position = plan_positions.get((turn_idx, plan_text))
+        agent_position = agent_positions.get(message_id)
+        if (
+            plan_position is not None
+            and agent_position is not None
+            and agent_position[0] == turn_idx
+            and agent_position[1] > plan_position
+        ):
+            index.plans_by_preface_id[message_id] = plan_text
+            index.deferred_plans_by_turn.setdefault(turn_idx, set()).add(plan_text)
+    return index
+
+
+def _split_proposed_plan(text: str) -> tuple[str, str] | None:
+    """Split agent text into (prose, plan body) when a plan block sits in prose."""
+    text, _ = _strip_memory_citations(text)
+    match = _PROPOSED_PLAN_BLOCK_RE.search(text)
+    if match is None:
+        return None
+    plan_text = match.group(1).strip()
+    prose = (text[: match.start()] + text[match.end() :]).strip()
+    if not plan_text or not prose:
+        return None
+    return prose, plan_text
 
 
 def _entries_from_lines(lines: list[dict[str, Any]]) -> Iterator[dict[str, Any]]:
@@ -884,6 +1005,7 @@ def _entries_from_lines(lines: list[dict[str, Any]]) -> Iterator[dict[str, Any]]
         if isinstance(call_id, str):
             outputs[call_id] = payload
 
+    completed_items = _completed_items(lines)
     represented_agent_texts_by_turn = _represented_agent_texts_by_turn(lines)
     memory_citations_by_turn_text = _memory_citations_by_turn_text(lines)
     completed_plan_texts_by_turn = _completed_plan_texts_by_turn(lines)
@@ -907,6 +1029,8 @@ def _entries_from_lines(lines: list[dict[str, Any]]) -> Iterator[dict[str, Any]]
             completed_plan_texts,
             proposed_plan_texts,
             event_plan_texts,
+            completed_items,
+            turn_idx,
         )
         if isinstance(result, list):
             yield from result
@@ -922,6 +1046,8 @@ def _entry_for_rollout_line(
     completed_plan_texts: set[str],
     proposed_plan_texts: set[str],
     event_plan_texts: set[str],
+    completed_items: _CompletedItems,
+    turn_idx: int,
 ) -> EntryResult:
     line_type = line.get("type")
     payload = line.get("payload") or {}
@@ -935,6 +1061,8 @@ def _entry_for_rollout_line(
             completed_plan_texts,
             proposed_plan_texts,
             event_plan_texts,
+            completed_items,
+            turn_idx,
         )
     if line_type == "response_item":
         return _entry_from_response_item(
@@ -945,6 +1073,7 @@ def _entry_for_rollout_line(
             completed_plan_texts,
             proposed_plan_texts,
             event_plan_texts,
+            completed_items,
         )
     return None
 
@@ -956,7 +1085,9 @@ def _entry_from_event(
     completed_plan_texts: set[str],
     proposed_plan_texts: set[str],
     event_plan_texts: set[str],
-) -> dict[str, Any] | None:
+    completed_items: _CompletedItems,
+    turn_idx: int,
+) -> EntryResult:
     event_type = payload.get("type")
     if event_type == "user_message":
         user_entry = {
@@ -972,42 +1103,26 @@ def _entry_from_event(
             user_entry[_HISTORY_ACTIVE_USER_KEY] = active_user
         return user_entry
     if event_type == "agent_message":
-        text = payload.get("message")
-        if not isinstance(text, str) or not text:
+        if payload.get("turn_id") in completed_items.compaction_turn_ids:
             return None
-        text, event_memory_citation = _strip_memory_citations(text)
-        text = text.strip()
-        if not text:
-            return None
-        plan_text = _proposed_plan_text(text)
-        if plan_text is not None and plan_text in completed_plan_texts:
-            return None
-        if plan_text is not None and plan_text in event_plan_texts:
-            return {"kind": "plan", "text": plan_text, "timestamp": timestamp}
-        if plan_text is not None and proposed_plan_texts:
-            return None
-        # `phase` is preserved so the view layer can pick the turn's final
-        # agent reply with the same `MessagePhase` semantics as the SDK
-        # (final_answer wins, commentary never wins, unset is eligible).
-        phase = payload.get("phase")
-        entry: dict[str, Any] = {
-            "kind": "agent",
-            "text": text,
-            "timestamp": timestamp,
-            "phase": phase if isinstance(phase, str) else None,
-        }
-        question_item_id = payload.get("async_question_item_id")
-        if isinstance(question_item_id, str):
-            entry["async_question_item_id"] = question_item_id
-        citation = _pop_memory_citation(
-            memory_citations_by_text, _agent_dedupe_key(text, payload)
+        agent_entry = _agent_entry_from_event(
+            payload,
+            timestamp,
+            memory_citations_by_text,
+            completed_plan_texts,
+            proposed_plan_texts,
+            event_plan_texts,
         )
-        if citation is not None or event_memory_citation is not None:
-            citation = citation or event_memory_citation
-            entry["memory_citation"] = citation
-        return entry
+        item_id = payload.get("item_id")
+        deferred_plan = (
+            completed_items.plans_by_preface_id.get(item_id) if isinstance(item_id, str) else None
+        )
+        if deferred_plan is None:
+            return agent_entry
+        plan_entry = {"kind": "plan", "text": deferred_plan, "timestamp": timestamp}
+        return [agent_entry, plan_entry] if agent_entry is not None else plan_entry
     if event_type == "item_completed":
-        return _plan_entry_from_completed_item(payload, timestamp)
+        return _entry_from_completed_item(payload, timestamp, completed_items, turn_idx)
     if event_type == "patch_apply_end":
         changes = payload.get("changes") or {}
         return _tool_call(
@@ -1055,6 +1170,99 @@ def _entry_from_event(
     return None
 
 
+def _agent_entry_from_event(
+    payload: dict[str, Any],
+    timestamp: int | None,
+    memory_citations_by_text: dict[AgentDedupeKey, list[MemoryCitation]],
+    completed_plan_texts: set[str],
+    proposed_plan_texts: set[str],
+    event_plan_texts: set[str],
+) -> dict[str, Any] | None:
+    text = payload.get("message")
+    if not isinstance(text, str) or not text:
+        return None
+    text, event_memory_citation = _strip_memory_citations(text)
+    text = text.strip()
+    if not text:
+        return None
+    plan_text = _proposed_plan_text(text)
+    if plan_text is not None and plan_text in completed_plan_texts:
+        return None
+    if plan_text is not None and plan_text in event_plan_texts:
+        return {"kind": "plan", "text": plan_text, "timestamp": timestamp}
+    if plan_text is not None and proposed_plan_texts:
+        return None
+    # `phase` is preserved so the view layer can pick the turn's final
+    # agent reply with the same `MessagePhase` semantics as the SDK
+    # (final_answer wins, commentary never wins, unset is eligible).
+    phase = payload.get("phase")
+    entry: dict[str, Any] = {
+        "kind": "agent",
+        "text": text,
+        "timestamp": timestamp,
+        "phase": phase if isinstance(phase, str) else None,
+    }
+    question_item_id = payload.get("async_question_item_id")
+    if isinstance(question_item_id, str):
+        entry["async_question_item_id"] = question_item_id
+    citation = _pop_memory_citation(
+        memory_citations_by_text, _agent_dedupe_key(text, payload)
+    )
+    if citation is not None or event_memory_citation is not None:
+        citation = citation or event_memory_citation
+        entry["memory_citation"] = citation
+    return entry
+
+
+def _entry_from_completed_item(
+    payload: dict[str, Any],
+    timestamp: int | None,
+    completed_items: _CompletedItems,
+    turn_idx: int,
+) -> EntryResult:
+    item = payload.get("item")
+    if not isinstance(item, dict):
+        return None
+    item_type = item.get("type")
+    if not isinstance(item_type, str):
+        return None
+    legacy_event = _LEGACY_ACTIVITY_EVENTS.get(item_type)
+    if legacy_event is not None and legacy_event in completed_items.legacy_activity(turn_idx):
+        return None
+    if item_type == "Reasoning":
+        summaries = item.get("summary_text")
+        if not isinstance(summaries, list):
+            return None
+        return [
+            _tool_call("reasoning", "Reasoning", summary.split("\n", 1)[0], None, timestamp)
+            for summary in summaries
+            if isinstance(summary, str) and summary.strip()
+        ]
+    if item_type == "WebSearch":
+        action = item.get("action")
+        action = action if isinstance(action, dict) else {}
+        detail = item.get("query") or action.get("query") or action.get("url") or ""
+        return _tool_call("webSearch", "Web search", str(detail), None, timestamp)
+    if item_type == "FileChange":
+        changes = item.get("changes")
+        paths = list(changes.keys()) if isinstance(changes, dict) else []
+        return _tool_call(
+            "fileChange",
+            "File change",
+            _format_paths(paths),
+            _non_completed_status(item.get("status")),
+            timestamp,
+        )
+    if item_type == "ContextCompaction":
+        return _tool_call("contextCompaction", "Context compaction", "", None, timestamp)
+    plan_entry = _plan_entry_from_completed_item(payload, timestamp)
+    if plan_entry is not None and plan_entry["text"] in completed_items.deferred_plans_by_turn.get(
+        turn_idx, set()
+    ):
+        return None
+    return plan_entry
+
+
 def _entry_from_response_item(
     payload: dict[str, Any],
     timestamp: int | None,
@@ -1063,9 +1271,16 @@ def _entry_from_response_item(
     completed_plan_texts: set[str],
     proposed_plan_texts: set[str],
     event_plan_texts: set[str],
+    completed_items: _CompletedItems,
 ) -> EntryResult:
     item_type = payload.get("type")
     if item_type == "message":
+        metadata = payload.get("internal_chat_message_metadata_passthrough")
+        if (
+            isinstance(metadata, dict)
+            and metadata.get("turn_id") in completed_items.compaction_turn_ids
+        ):
+            return None
         return _agent_entry_from_response_message(
             payload,
             timestamp,
@@ -1080,8 +1295,17 @@ def _entry_from_response_item(
             return None
         command = _extract_command(payload.get("arguments"))
         call_id = payload.get("call_id")
+        if isinstance(call_id, str) and call_id in completed_items.file_change_ids:
+            # Codex intercepted an apply_patch invocation; its FileChange item
+            # renders the edit.
+            return None
         output_payload = outputs.get(call_id) if isinstance(call_id, str) else None
-        status = _function_call_status(output_payload)
+        command_item = completed_items.commands.get(call_id) if isinstance(call_id, str) else None
+        status = (
+            _command_item_status(command_item)
+            if command_item is not None
+            else _function_call_status(output_payload)
+        )
         tool_entry = _tool_call(
             "commandExecution",
             "Command",
@@ -1092,6 +1316,13 @@ def _entry_from_response_item(
         if isinstance(call_id, str) and call_id:
             tool_entry["command_id"] = call_id
         approval_entry = _approval_declined_entry(command, output_payload, timestamp)
+        if approval_entry is None and status == "declined" and command:
+            approval_entry = {
+                "kind": "approval_declined",
+                "detail": command,
+                "rationale": _DEFAULT_REJECTION_REASON,
+                "timestamp": timestamp,
+            }
         if approval_entry is not None:
             return [tool_entry, approval_entry]
         return tool_entry
@@ -1419,6 +1650,11 @@ def _agent_entry_from_response_message(
     text = _response_agent_text(stripped_text, completed_plan_texts)
     if not text:
         return None
+    split = _split_proposed_plan(text)
+    if split is not None and split[1] in completed_plan_texts:
+        # The Plan item renders the plan; only the surrounding prose remains,
+        # which the matching AgentMessage usually already represents.
+        text = split[0]
     key = _agent_dedupe_key(text, payload)
     if represented_agent_texts[key] > 0:
         represented_agent_texts[key] -= 1
@@ -1755,11 +1991,25 @@ def _function_call_status(output_payload: dict[str, Any] | None) -> str | None:
         try:
             parsed = json.loads(output)
         except json.JSONDecodeError:
-            return None
+            header = output.split("\nOutput:\n", 1)[0]
+            match = _PLAIN_EXIT_CODE_RE.search(header)
+            return "failed" if match is not None and int(match.group(1)) != 0 else None
         if isinstance(parsed, dict):
             exit_code = parsed.get("exit_code")
             if isinstance(exit_code, int) and exit_code != 0:
                 return "failed"
+    return None
+
+
+def _command_item_status(item: dict[str, Any]) -> str | None:
+    status = item.get("status")
+    exit_code = item.get("exit_code")
+    if status == "declined":
+        return "declined"
+    if status == "failed" or (isinstance(exit_code, int) and exit_code != 0):
+        return "failed"
+    if status in {"in_progress", "inProgress"}:
+        return "inProgress"
     return None
 
 
@@ -1781,10 +2031,13 @@ def _approval_rejection_reason(output_payload: dict[str, Any] | None) -> str | N
     )
     if wrapper_prefix is None:
         return None
-    wrapper_end = output.find("`: CreateProcess", len(wrapper_prefix))
-    if wrapper_end == -1:
-        return None
-    rejection_scope = output[wrapper_end + len("`: ") :]
+    if wrapper_prefix.endswith("CreateProcess"):
+        rejection_scope = output[len(wrapper_prefix) - len("CreateProcess") :]
+    else:
+        wrapper_end = output.find("`: CreateProcess", len(wrapper_prefix))
+        if wrapper_end == -1:
+            return None
+        rejection_scope = output[wrapper_end + len("`: ") :]
     rejection_start = rejection_scope.find("Rejected(")
     if rejection_start == -1:
         rejection_start = rejection_scope.find("This action was rejected")
@@ -1793,7 +2046,7 @@ def _approval_rejection_reason(output_payload: dict[str, Any] | None) -> str | N
     rejection = rejection_scope[rejection_start:]
     marker = "Reason:"
     if marker not in rejection:
-        return "Action was rejected by the approval policy."
+        return _DEFAULT_REJECTION_REASON
     reason = rejection.split(marker, 1)[1].lstrip()
     for separator in ("\\\\n", "\\n", "\n"):
         if separator in reason:
