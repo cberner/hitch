@@ -45,6 +45,7 @@ from hitch.main.sessions.session_entry_display import (
     _entries_for,
 )
 from hitch.main.sessions.session_pr_plan import (
+    _ROLLOUT_COLLABORATION_MODE_NOT_PROVIDED,
     _auto_pr_enabled_for_session,
     _count_user_entries,
     _fix_pr_url_for_thread,
@@ -381,6 +382,11 @@ def send_message(request: HttpRequest, session_id: str) -> HttpResponse:
             thread,
             thread_entries,
             active_instance=active_instance,
+            latest_collaboration_mode=(
+                resumed.rollout_data.latest_collaboration_mode
+                if used_disk_resume and resumed.rollout_data is not None
+                else _ROLLOUT_COLLABORATION_MODE_NOT_PROVIDED
+            ),
         )
         thread_awaits_plan_approval = thread_plan_state.awaiting_approval
         if (
