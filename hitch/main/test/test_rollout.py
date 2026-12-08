@@ -1197,6 +1197,214 @@ class IterEntriesTests(TestCase):
         self.assertEqual(details, ["", "{not json", '"literal"', ""])
 
 
+def _completed(item: dict[str, Any], turn_id: str = "turn-1") -> str:
+    return _line("event_msg", {"type": "item_completed", "turn_id": turn_id, "item": item})
+
+
+def _user_item(text: str, turn_id: str = "turn-1") -> str:
+    return _completed(
+        {"type": "UserMessage", "id": f"u-{turn_id}", "content": [{"type": "text", "text": text}]},
+        turn_id,
+    )
+
+
+def _agent_item(item_id: str, text: str, turn_id: str = "turn-1") -> str:
+    return _completed(
+        {"type": "AgentMessage", "id": item_id, "content": [{"type": "Text", "text": text}]},
+        turn_id,
+    )
+
+
+def _assistant_response(item_id: str, text: str, turn_id: str = "turn-1") -> str:
+    return _line(
+        "response_item",
+        {
+            "type": "message",
+            "id": item_id,
+            "role": "assistant",
+            "content": [{"type": "output_text", "text": text}],
+            "internal_chat_message_metadata_passthrough": {"turn_id": turn_id},
+        },
+    )
+
+
+def _output(call_id: str, output: str) -> str:
+    return _line(
+        "response_item", {"type": "function_call_output", "call_id": call_id, "output": output}
+    )
+
+
+class CompletedThreadItemTests(TestCase):
+    """Record shapes written by Codex 0.174, which persists activity only as
+    ``item_completed`` thread items."""
+
+    def _entries(self, lines: list[str]) -> list[dict[str, Any]]:
+        path = _write_rollout(lines)
+        self.addCleanup(path.unlink)
+        return list(rollout.iter_entries(path))
+
+    def test_activity_items_render_like_legacy_events(self) -> None:
+        patch = "*** Begin Patch\n*** Add File: hello.txt\n+hi\n*** End Patch\n"
+        entries = self._entries(
+            [
+                _user_item("Do something"),
+                _completed(
+                    {
+                        "type": "Reasoning",
+                        "id": "rs_1",
+                        "summary_text": ["**Considering**\n\nDetails", "  "],
+                        "raw_content": [],
+                    }
+                ),
+                _completed(
+                    {
+                        "type": "WebSearch",
+                        "id": "ws_1",
+                        "query": "",
+                        "action": {"type": "search", "query": "hitch rollout"},
+                    }
+                ),
+                # apply_patch run through exec_command: Codex intercepts it and
+                # records a FileChange with the same call id.
+                _func_call("call_1", f"apply_patch <<'EOF'\n{patch}EOF\n"),
+                _completed(
+                    {
+                        "type": "FileChange",
+                        "id": "call_1",
+                        "changes": {"/w/hello.txt": {"type": "add", "content": "hi\n"}},
+                        "status": "completed",
+                    }
+                ),
+                _output("call_1", "Exit code: 0\nOutput:\nSuccess.\n"),
+                # Freeform apply_patch custom tool calls also surface only as
+                # FileChange items.
+                _line(
+                    "response_item",
+                    {"type": "custom_tool_call", "call_id": "call_2", "name": "apply_patch", "input": patch},
+                ),
+                _completed(
+                    {
+                        "type": "FileChange",
+                        "id": "call_2",
+                        "changes": {"/w/a.py": {}, "/w/b.py": {}},
+                        "status": "failed",
+                    }
+                ),
+                _completed({"type": "ContextCompaction", "id": "cc_1"}),
+                _agent_item("msg_1", "Done."),
+            ]
+        )
+
+        self.assertEqual(
+            [(e["kind"], e.get("type"), e.get("detail"), e.get("status")) for e in entries],
+            [
+                ("user", None, None, None),
+                ("tool_call", "reasoning", "**Considering**", None),
+                ("tool_call", "webSearch", "hitch rollout", None),
+                ("tool_call", "fileChange", "/w/hello.txt", None),
+                ("tool_call", "fileChange", "/w/a.py (+1 more)", "failed"),
+                ("tool_call", "contextCompaction", "", None),
+                ("agent", None, None, None),
+            ],
+        )
+
+    def test_legacy_activity_events_take_precedence_within_a_turn(self) -> None:
+        entries = self._entries(
+            [
+                _user_item("first"),
+                _line("event_msg", {"type": "agent_reasoning", "text": "legacy"}),
+                _completed({"type": "Reasoning", "id": "rs_1", "summary_text": ["legacy"]}),
+                _user_item("second", "turn-2"),
+                _completed({"type": "Reasoning", "id": "rs_2", "summary_text": ["new"]}, "turn-2"),
+            ]
+        )
+
+        self.assertEqual(
+            [e["detail"] for e in entries if e["kind"] == "tool_call"], ["legacy", "new"]
+        )
+
+    def test_command_execution_items_set_status(self) -> None:
+        rejected = 'exec_command failed: CreateProcess { message: "Rejected(\\"rejected by user\\")" }'
+        entries = self._entries(
+            [
+                _func_call("fail", "echo boom; exit 3"),
+                _completed(
+                    {"type": "CommandExecution", "id": "fail", "status": "failed", "exit_code": 3}
+                ),
+                _output("fail", "Chunk ID: 1\nProcess exited with code 3\nOutput:\nboom\n"),
+                _func_call("ok", "echo hi"),
+                _completed(
+                    {"type": "CommandExecution", "id": "ok", "status": "completed", "exit_code": 0}
+                ),
+                _output("ok", "Process exited with code 0\nOutput:\nhi\n"),
+                _func_call("push", "git push origin main"),
+                _completed({"type": "CommandExecution", "id": "push", "status": "declined"}),
+                _output("push", rejected),
+                # Without a thread item, the plain-text header still reports
+                # the exit code; output text after the header is not trusted.
+                _func_call("plain", "make"),
+                _output("plain", "Wall time: 1s\nProcess exited with code 2\nOutput:\nerr\n"),
+                _func_call("quoted", "cat log"),
+                _output("quoted", "Wall time: 1s\nOutput:\nProcess exited with code 9\n"),
+            ]
+        )
+
+        self.assertEqual(
+            [(e["kind"], e.get("status")) for e in entries],
+            [
+                ("tool_call", "failed"),
+                ("tool_call", None),
+                ("tool_call", "declined"),
+                ("approval_declined", None),
+                ("tool_call", "failed"),
+                ("tool_call", None),
+            ],
+        )
+        self.assertEqual(entries[3]["detail"], "git push origin main")
+        self.assertEqual(entries[3]["rationale"], "Action was rejected by the approval policy.")
+
+    def test_plan_with_preface_renders_once_after_preface(self) -> None:
+        plan = "# Plan\n\n1. Do A\n2. Do B"
+        entries = self._entries(
+            [
+                _line("turn_context", {"collaboration_mode": {"mode": "plan"}}),
+                _user_item("Plan the work"),
+                _completed({"type": "Plan", "id": "plan-1", "text": plan + "\n"}),
+                _agent_item("msg_1", "Here is my plan.\n\n"),
+                _assistant_response(
+                    "msg_1", f"Here is my plan.\n\n<proposed_plan>\n{plan}\n</proposed_plan>"
+                ),
+            ]
+        )
+
+        self.assertEqual(
+            [(e["kind"], e["text"]) for e in entries],
+            [("user", "Plan the work"), ("agent", "Here is my plan."), ("plan", plan)],
+        )
+        self.assertIsNotNone(rollout.pending_plan_entry(entries))
+
+    def test_compaction_task_summary_is_not_a_reply(self) -> None:
+        entries = self._entries(
+            [
+                _user_item("first turn"),
+                _agent_item("msg_1", "The real answer."),
+                _assistant_response("msg_2", "Summary for the next model.", "turn-compact"),
+                _completed({"type": "ContextCompaction", "id": "cc_1"}, "turn-compact"),
+                _user_item("after compaction", "turn-2"),
+            ]
+        )
+
+        self.assertEqual(
+            [(e["kind"], e.get("text") or e.get("type")) for e in entries],
+            [
+                ("user", "first turn"),
+                ("agent", "The real answer."),
+                ("tool_call", "contextCompaction"),
+                ("user", "after compaction"),
+            ],
+        )
+
+
 class ProposedPlanTextTests(TestCase):
     def test_missing_tags_return_none(self) -> None:
         self.assertIsNone(rollout.proposed_plan_text("just some agent reply"))
