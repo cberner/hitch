@@ -91,9 +91,36 @@ class SessionImageTests(TestCase):
                 (root / f"{i}.png").write_bytes(data)
             text = " ".join(f"![image {i}]({i}.png)" for i in range(5))
             self.assertIsNone(render_shared_images(f"`{text}`", "demo", "id", capture_cwd=str(root)))
-            html = render_shared_images(text + " ![track](https://test.co/a.png)", "demo", "id", capture_cwd=str(root))
+            text += " ![track](https://test.co/a.png)"
+            html = render_shared_images(text, "demo", "id", capture_cwd=str(root))
             assert html
-            self.assertEqual(html.count("<img "), 4)
+            self.assertEqual(html.count("<img "), 5)
+            self.assertIn('alt="image 4"', html)
+            self.assertEqual(html, render_shared_images(text, "demo", "id"))
             self.assertNotIn('src="https:', html)
             self.assertIn('href="https://test.co/a.png"', html)
             self.assertIsNone(render_shared_images(text, "demo", "other"))
+
+    def test_gallery_limits_count_distinct_sources_and_reuse_snapshots(self) -> None:
+        with TemporaryDirectory() as home, self.settings(HITCH_HOME_DIR=Path(home)):
+            for i in range(17):
+                (Path(home) / f"{i}.png").write_bytes(_PNG_BYTES)
+            text = " ".join(f"![image {i}]({i}.png)" for i in range(17)) + " ![again](0.png)"
+            html = render_shared_images(text, "demo", "id", capture_cwd=home)
+            assert html
+            self.assertEqual(html.count("<img "), 17)
+            self.assertNotIn('alt="image 16"', html)
+            self.assertEqual(html, render_shared_images(text, "demo", "id"))
+
+    @patch("hitch.main.sessions.session_images._MAX_SHARED_IMAGE_BYTES_TOTAL", 2 * len(_PNG_BYTES))
+    def test_gallery_byte_budget_includes_existing_snapshots(self) -> None:
+        with TemporaryDirectory() as home, self.settings(HITCH_HOME_DIR=Path(home)):
+            for name in ("a", "b", "c"):
+                (Path(home) / f"{name}.png").write_bytes(_PNG_BYTES)
+            (Path(home) / "large.png").write_bytes(_PNG_BYTES + b"x")
+            text = "![a](a.png) ![again](a.png) ![large](large.png) ![b](b.png) ![c](c.png)"
+            html = render_shared_images(text, "demo", "id", capture_cwd=home)
+            assert html
+            self.assertEqual(re.findall(r'alt="([^"]+)"', html), ["a", "again", "b"])
+            self.assertEqual(html, render_shared_images(text, "demo", "id", capture_cwd=home))
+            self.assertEqual(html, render_shared_images(text, "demo", "id"))
