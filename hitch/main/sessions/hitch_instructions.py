@@ -13,6 +13,7 @@ DEFAULT_HITCH_EXTRA_INSTRUCTIONS = (
     "is available, use it; if neither tool is available, ask in plain text. "
     "Wait for required answers before dependent work. Unanswered questions "
     "are not permission to proceed.\n\n"
+    "Show images via `![alt](path.png)` in the workspace or `/tmp/hitch-$HITCH_THREAD_ID/` (expand ID).\n\n"
     "Before overlapping memory-heavy builds or test processes, check the worker's "
     "memory.current and memory.max in its cgroup v2 directory (from /proc/self/cgroup "
     "under /sys/fs/cgroup), when available. Size concurrency to the remaining "

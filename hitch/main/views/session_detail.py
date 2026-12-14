@@ -1,10 +1,12 @@
 """The session detail page, SSE stream, and intermediate-entry endpoint."""
 import logging
+import re
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlencode
 
 from django.http import (
+    FileResponse,
     Http404,
     HttpRequest,
     HttpResponse,
@@ -20,11 +22,12 @@ from openai_codex.errors import InvalidRequestError
 
 from hitch.main.diffs import build_worktree_diff
 from hitch.main.runtime import app_server_pool, codex_pool, reconciliation, rollout, streaming
+from hitch.main.runtime.input_images import image_type
 from hitch.main.runtime.rollout_state import (
     _rollout_file_state_from_value,
     _RolloutFileState,
 )
-from hitch.main.sessions import subagents
+from hitch.main.sessions import session_images, subagents
 from hitch.main.sessions.entry_render import (
     collapse_flat_entries,
 )
@@ -51,6 +54,27 @@ logger = logging.getLogger(__name__)
 
 def session(request: HttpRequest, session_id: str) -> HttpResponse:
     return common._render_session_detail(request, session_id)
+
+
+@require_http_methods(["GET"])
+def session_image(request: HttpRequest, session_id: str, key: str) -> FileResponse:
+    if not re.fullmatch("[a-f0-9]{64}", key):
+        raise Http404
+    try:
+        image = session_images.snapshot_path(session_id, key).open("rb")
+    except OSError as exc:
+        raise Http404 from exc
+    content_type = image_type(image.read(12))
+    if not content_type:
+        image.close()
+        raise Http404
+    image.seek(0)
+    response = FileResponse(image, content_type=content_type)
+    response["Content-Security-Policy"] = "default-src 'none'; sandbox"
+    response["Cross-Origin-Resource-Policy"] = "same-origin"
+    response["X-Content-Type-Options"] = "nosniff"
+    response["Cache-Control"] = "no-store"
+    return response
 
 
 @require_http_methods(["GET"])
@@ -150,7 +174,10 @@ def session_agents(request: HttpRequest, session_id: str) -> HttpResponse:
             next_url = f"{reverse('session_agents', args=[session_id])}?{urlencode(params)}"
         # Subagent activity groups stay inline; their commands use the same
         # stable source identities as the main transcript.
-        entries = [common._lazy_command_preview(entry, agent.id) for entry in collapse_flat_entries(flat_entries)]
+        entries = [
+            common._lazy_command_preview(entry, agent.id)
+            for entry in collapse_flat_entries(flat_entries, session_id=agent.id)
+        ]
         data.update(
             selected=agent.id,
             name=agent.name,
@@ -220,6 +247,7 @@ def session_history(request: HttpRequest, session_id: str) -> HttpResponse:
     entries = list(
         collapse_flat_entries(
             list(page.flat_entries),
+            session_id=session_id,
             leading_turn_continues=leading_turn_continues,
             trailing_turn_continues=newer_turn_continues,
         )

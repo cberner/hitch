@@ -196,6 +196,18 @@ space used by repetitive reasoning, command, file-change, and web-search activit
   retryable failure states; an older request must not overwrite a newer opening.
   Unreadable working trees and failed Git reads must never appear as a clean
   diff. A running turn keeps the diff unavailable.
+- `ST-agent-images`: When a Hitch worker receives a completed agent message,
+  including commentary, snapshot local Markdown images such as
+  `![Mobile layout](screenshots/mobile.png)`. Display responsive inline
+  previews in the live conversation and saved history, including older pages.
+  A preview opens at full size. Reusing a filename in another message or
+  removing the checkout preserves earlier previews.
+- `ST-image-safety`: Accept up to four PNG, JPEG, GIF or WebP files per
+  message, each at most 20 MiB. Sources must be regular files in the workspace,
+  the thread's `/tmp/hitch-<thread-id>/` directory, or its Codex generated
+  images directory. Reject symlinks and traversal. Serve only snapshots scoped
+  to the session, never a request-supplied local path. Keep code examples and
+  user messages inert and never automatically load remote images.
 - `ST-agent-math`: Agent and Thinking messages render TeX enclosed by explicit
   `\(...\)`, `\[...\]`, or `$$...$$` delimiters as mathematical notation.
   Rendering applies consistently to persisted history, lazily loaded entries,

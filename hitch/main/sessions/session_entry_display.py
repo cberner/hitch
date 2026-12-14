@@ -369,7 +369,7 @@ def _entries_for_with_source(
     """Return rendered entries and whether a rollout successfully backed them."""
     flat = _entries_from_rollout(thread, fallback_rollout_path=fallback_rollout_path)
     if flat is not None:
-        return list(collapse_flat_entries(flat)), True
+        return list(collapse_flat_entries(flat, session_id=getattr(thread, "id", ""))), True
     return list(render_entries(thread)), False
 
 

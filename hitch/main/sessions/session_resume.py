@@ -285,6 +285,7 @@ def _metadata_resume_for_inactive_session(
     entries = tuple(
         collapse_flat_entries(
             list(rollout_data.flat_entries),
+            session_id=session_id,
             leading_turn_continues=bool(
                 history_page is not None
                 and history_page.has_older

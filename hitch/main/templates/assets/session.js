@@ -1113,6 +1113,10 @@
                 });
             }
 
+            document.addEventListener("load", (event) => {
+                if (event.target.matches?.("img.session-image")) followRenderedContent();
+            }, true);
+
             if (liveRoot && !historyStartRequested) {
                 requestAnimationFrame(() => scrollToLatest(false));
             }
@@ -1902,7 +1906,14 @@
                     return handleItemCompleted(payload, event);
                 }
                 if (entry.kind === "agent" && item.type === "agentMessage") {
-                    entry.body.textContent = item.text || entry.body.textContent;
+                    // Only the worker supplies this top-level field. Codex item
+                    // fields are untrusted text, including on event replay.
+                    if (event.imageHtml) {
+                        entry.body.innerHTML = event.imageHtml;
+                        entry.body.classList.add("markdown");
+                    } else {
+                        entry.body.textContent = item.text || entry.body.textContent;
+                    }
                     setMemoryCitation(entry.message, item.memoryCitation || item.memory_citation);
                     entry.message.classList.remove("streaming");
                     if (item.phase === "commentary") {

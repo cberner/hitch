@@ -1,8 +1,7 @@
 """Detect and render markdown in agent replies on the session detail page.
 
-Only the final agent message of each turn is eligible -- intermediate
-"thinking" entries, user messages, and tool calls stay plain-text. Detection
-demands at least one unambiguous markdown construct (fenced code block, ATX
+Final replies and agent messages containing shared images are eligible.
+Detection demands at least one unambiguous markdown construct (fenced code block, ATX
 heading, multi-item list, explicit ``[label](http(s)://...)`` link, or a
 table delimiter row) so agent replies that merely contain a stray asterisk
 or backtick are not reformatted.
@@ -20,19 +19,19 @@ destination is percent-encoded, so an entity-encoded control character
 while browsers still strip the tab and execute it; ``_is_safe_link`` re-checks
 the decoded scheme to close that hole. Slash-rooted destinations are also left
 as literal markdown: a server-local filesystem path is indistinguishable from a
-site-relative URL here, and Hitch has no route that can safely open the file. The
-``image`` rule is disabled so that an ``![alt](https://attacker.example/pixel)``
-in an agent reply doesn't make the browser fetch a third-party URL when the
-session page is viewed (IP/referrer leakage); safe image syntax degrades to a
-clickable link instead.
+site-relative URL here. Only the image rule accepts local paths, and only a
+Hitch-provided preview URL may become an image source. Remote images remain
+ordinary links so viewing a transcript never contacts a third party.
 """
 
 import re
+from collections.abc import Callable
 from html import escape as escape_html
 from urllib.parse import unquote
 
 from django.utils.safestring import SafeString, mark_safe
 from markdown_it import MarkdownIt
+from markdown_it.rules_inline import StateInline, image
 
 # markdown-it normalizes (percent-encodes) link destinations before validating
 # them, so control characters smuggled in via HTML entities survive as ``%09``
@@ -49,11 +48,48 @@ def _is_safe_link(url: str) -> bool:
     return not cleaned.startswith(_REJECTED_LINK_PREFIXES)
 
 
-_RENDERER = (
-    MarkdownIt("commonmark", {"html": False, "breaks": False})
-    .enable("table")
-    .disable("image")
-)
+ImageURL = Callable[[str], str | None]
+
+
+def _local_image(state: StateInline, silent: bool) -> bool:
+    resolve = state.env.get("image_url")
+    if not resolve or not state.src.startswith("![", state.pos):
+        return False
+    # Parse the image separately so absolute filenames work without relaxing
+    # validation for ordinary links or changing the shared parser mid-render.
+    trial = StateInline(state.src, _IMAGE_PARSER, {}, [])
+    trial.pos, trial.posMax = state.pos, state.posMax
+    if not image(trial, silent):
+        return False
+    if not silent:
+        token = trial.tokens[-1]
+        src = unquote(str(token.attrGet("src") or ""))
+        url = resolve(src)
+        if not url:
+            return False
+        alt = escape_html(token.content or src.rsplit("/", 1)[-1])
+        href = escape_html(url)
+        preview = f'<img class="session-image" src="{href}" alt="{alt}" loading="lazy" decoding="async">'
+        if not state.linkLevel:
+            preview = f'<a href="{href}" target="_blank" rel="noopener noreferrer">{preview}</a>'
+        state.push("html_inline", "", 0).content = preview
+    state.pos = trial.pos
+    return True
+
+
+def _is_image_path(url: str) -> bool:
+    path = unquote(url)
+    return (
+        not path.startswith("//")
+        and not any(c in path for c in (":", "\\", "\x00", "?", "#"))
+        and path.lower().endswith((".png", ".jpg", ".jpeg", ".gif", ".webp"))
+    )
+
+
+_IMAGE_PARSER = MarkdownIt("commonmark", {"html": False}).disable("image")
+_IMAGE_PARSER.validateLink = _is_image_path  # type: ignore[method-assign]
+_RENDERER = MarkdownIt("commonmark", {"html": False, "breaks": False}).enable("table")
+_RENDERER.inline.ruler.at("image", _local_image)
 # Override the built-in validator (see module docstring) to also reject encoded
 # control-character scheme smuggling and slash-rooted destinations. markdown-it
 # looks this up on the instance, so assigning the attribute is the supported
@@ -175,16 +211,16 @@ def _has_ordered_list(text: str) -> bool:
     return False
 
 
-def render_markdown(text: str) -> SafeString:
+def render_markdown(text: str, *, image_url: ImageURL | None = None) -> SafeString:
     """Convert ``text`` to safe HTML.
 
     Raw HTML in the input is escaped, ``javascript:`` URLs are stripped, so
     agent-supplied content can't inject script or click-handler payloads.
     """
     protected_text, tex_regions = _protect_explicit_tex(text)
-    html: str = _RENDERER.render(protected_text)
+    html: str = _RENDERER.render(protected_text, {"image_url": image_url})
     for placeholder, source in tex_regions:
-        html = html.replace(placeholder, escape_html(source, quote=False))
+        html = html.replace(placeholder, escape_html(source))
     return mark_safe(html)
 
 
