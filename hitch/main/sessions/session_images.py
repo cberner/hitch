@@ -13,7 +13,10 @@ from django.utils.safestring import SafeString
 
 from hitch.main.formatting import render_markdown
 from hitch.main.runtime.codex_pool import codex_home_dir, hitch_home_dir
-from hitch.main.runtime.input_images import _INPUT_IMAGE_MAX_BYTES, _INPUT_IMAGE_MAX_COUNT, image_type
+from hitch.main.runtime.input_images import _INPUT_IMAGE_MAX_BYTES, image_type
+
+_MAX_SHARED_IMAGES = 16
+_MAX_SHARED_IMAGE_BYTES_TOTAL = 80 * 1024 * 1024
 
 
 def _digest(value: str) -> str:
@@ -24,7 +27,7 @@ def snapshot_path(session_id: str, key: str) -> Path:
     return hitch_home_dir() / "session_images" / _digest(session_id) / key
 
 
-def _read_source(src: str, cwd: str, session_id: str) -> bytes | None:
+def _read_source(src: str, cwd: str, session_id: str, limit: int) -> bytes | None:
     root = Path(cwd)
     path = root / src
     if not root.is_absolute() or ".." in path.parts:
@@ -45,11 +48,11 @@ def _read_source(src: str, cwd: str, session_id: str) -> bytes | None:
         fd = os.open(path.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
         stack.callback(os.close, fd)
         info = os.fstat(fd)
-        if not stat.S_ISREG(info.st_mode) or info.st_size > _INPUT_IMAGE_MAX_BYTES:
+        if not stat.S_ISREG(info.st_mode) or info.st_size > limit:
             return None
         with os.fdopen(fd, "rb", closefd=False) as source:
-            data = source.read(_INPUT_IMAGE_MAX_BYTES + 1)
-    return data if len(data) <= _INPUT_IMAGE_MAX_BYTES and image_type(data) else None
+            data = source.read(limit + 1)
+    return data if len(data) <= limit and image_type(data) else None
 
 
 def render_shared_images(
@@ -59,29 +62,41 @@ def render_shared_images(
     if "![" not in text or not session_id or not item_id:
         return None
     seen: dict[str, str | None] = {}
+    remaining = _MAX_SHARED_IMAGE_BYTES_TOTAL
+
+    def snapshot_size(target: Path, src: str) -> int | None:
+        limit = min(_INPUT_IMAGE_MAX_BYTES, remaining)
+        try:
+            info = target.stat()
+        except FileNotFoundError:
+            if capture_cwd is None:
+                return None
+            data = _read_source(src, capture_cwd, session_id, limit)
+            if data is None:
+                return None
+            target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            with TemporaryDirectory(dir=target.parent) as staging:
+                staged = Path(staging) / target.name
+                staged.write_bytes(data)
+                staged.replace(target)
+            return len(data)
+        return info.st_size if stat.S_ISREG(info.st_mode) and info.st_size <= limit else None
 
     def resolve(src: str) -> str | None:
+        nonlocal remaining
         if src in seen:
             return seen[src]
-        if len(seen) >= _INPUT_IMAGE_MAX_COUNT:
+        if len(seen) >= _MAX_SHARED_IMAGES:
             return None
         seen[src] = None
         key = _digest(f"{item_id}\0{src}")
-        target = snapshot_path(session_id, key)
         try:
-            if not target.is_file():
-                if capture_cwd is None:
-                    return None
-                data = _read_source(src, capture_cwd, session_id)
-                if data is None:
-                    return None
-                target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-                with TemporaryDirectory(dir=target.parent) as staging:
-                    staged = Path(staging) / key
-                    staged.write_bytes(data)
-                    staged.replace(target)
+            size = snapshot_size(snapshot_path(session_id, key), src)
         except OSError:
             return None
+        if size is None:
+            return None
+        remaining -= size
         seen[src] = reverse("session_image", args=[session_id, key])
         return seen[src]
 

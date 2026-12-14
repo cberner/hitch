@@ -202,8 +202,10 @@ space used by repetitive reasoning, command, file-change, and web-search activit
   previews in the live conversation and saved history, including older pages.
   A preview opens at full size. Reusing a filename in another message or
   removing the checkout preserves earlier previews.
-- `ST-image-safety`: Accept up to four PNG, JPEG, GIF or WebP files per
-  message, each at most 20 MiB. Sources must be regular files in the workspace,
+- `ST-image-safety`: Consider up to 16 distinct local image paths per agent
+  message. Snapshot PNG, JPEG, GIF or WebP files up to 20 MiB each and 80 MiB
+  total. Repeated paths reuse their snapshot. User uploads remain limited to
+  four images. Sources must be regular files in the workspace,
   the thread's `/tmp/hitch-<thread-id>/` directory, or its Codex generated
   images directory. Reject symlinks and traversal. Serve only snapshots scoped
   to the session, never a request-supplied local path. Keep code examples and
