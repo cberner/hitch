@@ -1202,6 +1202,8 @@ def _agent_entry_from_event(
         "timestamp": timestamp,
         "phase": phase if isinstance(phase, str) else None,
     }
+    if "![" in text and isinstance(payload.get("item_id"), str):
+        entry["image_item_id"] = payload["item_id"]
     question_item_id = payload.get("async_question_item_id")
     if isinstance(question_item_id, str):
         entry["async_question_item_id"] = question_item_id
@@ -1666,6 +1668,8 @@ def _agent_entry_from_response_message(
         "timestamp": timestamp,
         "phase": phase if isinstance(phase, str) else None,
     }
+    if "![" in text and isinstance(payload.get("id"), str):
+        entry["image_item_id"] = payload["id"]
     if memory_citation is not None:
         entry["memory_citation"] = memory_citation
     return entry

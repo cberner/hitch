@@ -58,6 +58,7 @@ from hitch.main.runtime.input_images import (
     _INPUT_IMAGE_FIELD,
     _INPUT_IMAGE_MAX_BYTES,
     _INPUT_IMAGE_MAX_COUNT,
+    image_type,
 )
 from hitch.main.runtime.rollout_state import (
     _rollout_file_state_from_value,
@@ -1794,21 +1795,10 @@ def _uploaded_input_image_extension(
     except OSError:
         logger.exception("failed to read uploaded image attachment")
         return None, "failed to read image attachment"
-    extension = _input_image_extension_from_header(header)
-    if extension is None:
+    content_type = image_type(header)
+    if content_type is None:
         return None, "image attachment must be PNG, JPEG, GIF, or WebP"
-    return extension, None
-
-def _input_image_extension_from_header(header: bytes) -> str | None:
-    if header.startswith(b"\x89PNG\r\n\x1a\n"):
-        return ".png"
-    if header.startswith(b"\xff\xd8\xff"):
-        return ".jpg"
-    if header.startswith((b"GIF87a", b"GIF89a")):
-        return ".gif"
-    if len(header) >= 12 and header.startswith(b"RIFF") and header[8:12] == b"WEBP":
-        return ".webp"
-    return None
+    return ".jpg" if content_type == "image/jpeg" else "." + content_type.removeprefix("image/"), None
 
 def _cleanup_saved_input_images(paths: Iterable[str]) -> None:
     for path in paths:

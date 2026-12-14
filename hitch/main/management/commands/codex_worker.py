@@ -115,6 +115,7 @@ from hitch.main.runtime.question_transport import QuestionCodex as Codex
 from hitch.main.runtime.systemd_isolation import worker_oom_context
 from hitch.main.runtime.turn_errors import CapacityFailureTracker
 from hitch.main.sessions.hitch_instructions import combined_developer_instructions
+from hitch.main.sessions.session_images import render_shared_images
 from hitch.main.sessions.session_settings import _PLAN_MODE_REASONING_EFFORT
 from hitch.main.sessions.user_input import wire_user_input_response as _wire_user_input_response
 
@@ -525,6 +526,7 @@ def _run_turn(
             _serialize_event(
                 method,
                 payload,
+                instance=instance,
                 recorded_at=recorded_at,
                 event_seq=event_seq,
             )
@@ -1420,6 +1422,7 @@ def _serialize_event(
     *,
     recorded_at: int | None = None,
     event_seq: int | None = None,
+    instance: CodexInstance | None = None,
 ) -> str:
     if isinstance(payload, BaseModel):
         payload_data: Any = payload.model_dump(mode="json", by_alias=True)
@@ -1429,6 +1432,20 @@ def _serialize_event(
         payload_data = payload
     payload_data = _redact_local_image_paths(payload_data)
     event: dict[str, Any] = {"method": method, "payload": payload_data}
+    if instance and method == "item/completed" and isinstance(payload_data, dict):
+        item = payload_data.get("item")
+        if (isinstance(item, dict) and item.get("type") == "agentMessage"
+                and isinstance(item.get("text"), str) and "![" in item["text"]
+                and isinstance(item.get("id"), str)
+                and payload_data.get("threadId", instance.thread_id) == instance.thread_id):
+            try:
+                html = render_shared_images(
+                    item["text"], instance.thread_id, item["id"], capture_cwd=instance.cwd,
+                )
+                if html:
+                    event["imageHtml"] = html
+            except Exception:
+                logger.exception("Could not capture shared images for %s", instance.thread_id)
     if recorded_at is not None:
         event["recordedAt"] = recorded_at
     if event_seq is not None:

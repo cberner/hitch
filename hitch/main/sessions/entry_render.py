@@ -14,6 +14,7 @@ from typing import Any
 
 from hitch.main.formatting import looks_like_markdown, render_markdown
 from hitch.main.runtime.sdk_values import int_value, sequence_value, string_value, value_for
+from hitch.main.sessions.session_images import render_shared_images
 
 _NON_MESSAGE_LABELS = {
     "commandExecution": "Command",
@@ -38,6 +39,7 @@ _COLLAPSIBLE_ACTIVITY_TYPES = {"commandExecution", "fileChange", "reasoning", "w
 def collapse_flat_entries(
     flat: list[dict[str, Any]],
     *,
+    session_id: str = "",
     leading_turn_continues: bool = False,
     trailing_turn_continues: bool = False,
 ) -> Iterator[dict[str, Any]]:
@@ -53,7 +55,7 @@ def collapse_flat_entries(
     for entry in flat:
         if entry["kind"] == "user" and turn:
             yield from _emit_collapsed_turn(
-                turn,
+                turn, session_id,
                 allow_fallback_final=not (
                     first_turn and leading_turn_continues
                 ),
@@ -63,14 +65,14 @@ def collapse_flat_entries(
         turn.append(entry)
     if turn:
         yield from _emit_collapsed_turn(
-            turn,
+            turn, session_id,
             allow_fallback_final=not trailing_turn_continues
             and not (first_turn and leading_turn_continues),
         )
 
 
 def _emit_collapsed_turn(
-    turn: list[dict[str, Any]], *, allow_fallback_final: bool = True
+    turn: list[dict[str, Any]], session_id: str, *, allow_fallback_final: bool = True
 ) -> Iterator[dict[str, Any]]:
     final_idx = _final_agent_idx_in_flat(
         turn, allow_fallback_final=allow_fallback_final
@@ -78,14 +80,14 @@ def _emit_collapsed_turn(
     activity: list[dict[str, Any]] = []
     for i, entry in enumerate(turn):
         if i == final_idx:
-            display_entry = _finalize_agent_entry(_strip_phase(entry))
+            display_entry = _finalize_agent_entry(_strip_phase(entry), session_id)
         elif entry["kind"] == "user":
             # `collapse_flat_entries` splits on every user past the first, so
             # any user reaching this branch is the leading entry of the turn
             # and activity is empty.
             display_entry = entry
         elif entry["kind"] == "agent":
-            display_entry = {**_strip_phase(entry), "kind": "thinking"}
+            display_entry = _finalize_agent_entry({**_strip_phase(entry), "kind": "thinking"}, session_id)
         else:
             display_entry = entry
 
@@ -128,17 +130,15 @@ def _strip_phase(entry: dict[str, Any]) -> dict[str, Any]:
     return {k: v for k, v in entry.items() if k != "phase"}
 
 
-def _finalize_agent_entry(entry: dict[str, Any]) -> dict[str, Any]:
-    """Annotate a turn's final agent entry with rendered-markdown HTML.
-
-    Only the final agent message of a turn is ever fed through this
-    function, so Thinking messages stay plain-text. A failure
-    to recognise the text as markdown leaves the entry untouched, and the
-    template falls back to the plain-text body.
-    """
+def _finalize_agent_entry(entry: dict[str, Any], session_id: str, item_id: str = "") -> dict[str, Any]:
+    """Keep Thinking plain unless the agent explicitly shared an image."""
     text = entry.get("text")
-    if isinstance(text, str) and looks_like_markdown(text):
-        entry["html"] = render_markdown(text)
+    if isinstance(text, str):
+        html = render_shared_images(text, session_id, entry.pop("image_item_id", item_id))
+        if html:
+            entry["html"] = html
+        elif entry["kind"] == "agent" and looks_like_markdown(text):
+            entry["html"] = render_markdown(text)
     return entry
 
 
@@ -155,6 +155,7 @@ def render_entries(thread: Any) -> Iterator[dict[str, Any]]:
     carries the turn's started_at timestamp; per-item timestamps are not
     exposed by the SDK.
     """
+    session_id = string_value(value_for(thread, "id"))
     for turn in getattr(thread, "turns", []) or []:
         timestamp = getattr(turn, "started_at", None)
         items = [thread_item.root for thread_item in turn.items]
@@ -162,32 +163,22 @@ def render_entries(thread: Any) -> Iterator[dict[str, Any]]:
         activity: list[dict[str, Any]] = []
 
         for i, item in enumerate(items):
-            if i == final_idx:
+            if item.type == "agentMessage":
                 agent_entry: dict[str, Any] = {
-                    "kind": "agent",
+                    "kind": "agent" if i == final_idx else "thinking",
                     "text": item.text,
                     "timestamp": timestamp,
                 }
                 memory_citation = _memory_citation_from_item(item)
                 if memory_citation is not None:
                     agent_entry["memory_citation"] = memory_citation
-                display_entry = _finalize_agent_entry(agent_entry)
+                display_entry = _finalize_agent_entry(agent_entry, session_id, string_value(value_for(item, "id")))
             elif item.type == "userMessage":
                 display_entry = {
                     "kind": "user",
                     "text": user_message_text(item),
                     "timestamp": timestamp,
                 }
-            elif item.type == "agentMessage":
-                thinking_entry: dict[str, Any] = {
-                    "kind": "thinking",
-                    "text": item.text,
-                    "timestamp": timestamp,
-                }
-                memory_citation = _memory_citation_from_item(item)
-                if memory_citation is not None:
-                    thinking_entry["memory_citation"] = memory_citation
-                display_entry = thinking_entry
             elif item.type == "plan":
                 display_entry = {
                     "kind": "plan",

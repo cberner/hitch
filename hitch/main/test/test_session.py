@@ -859,8 +859,7 @@ class IntermediateCollapseTests(TestCase):
 
 class FinalAgentMarkdownTests(TestCase):
     """The turn's final agent reply is rendered as markdown when the body
-    contains a high-confidence markdown construct; thinking entries and user
-    messages always stay plain-text.
+    contains a high-confidence markdown construct.
     """
 
     @patch("hitch.main.views.common.Codex")

@@ -1,6 +1,7 @@
 """Browser coverage for model warnings and their integration with session controls."""
 
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock, patch
@@ -10,6 +11,7 @@ from django.template.loader import render_to_string
 from django.test import TestCase
 from django.urls import reverse
 
+from hitch.main.management.commands.codex_worker import _serialize_event
 from hitch.main.models import CodexInstance, SessionMetadata
 from hitch.main.test.support import _make_model, _setup_codex
 from hitch.main.test.views_helpers import _basic_session_rollout_lines, _make_rollout
@@ -55,6 +57,8 @@ class SessionNoticeTests(TestCase):
             if "/static/" in route.request.url:
                 path = route.request.url.split("/static/", 1)[1]
                 route.fulfill(path=str(Path(settings.BASE_DIR) / "hitch/main/static" / path))
+            elif "/images/" in route.request.url:
+                route.fulfill(body=screenshot, content_type="image/png")
             elif "/agents/" in route.request.url:
                 route.fulfill(json={"agents": [{"id": "child", "name": "Reviewer", "parent_id": "session"}],
                                     "selected": "child", "name": "Reviewer", "html": "Child response"})
@@ -169,6 +173,22 @@ class SessionNoticeTests(TestCase):
                 emit("model/safetyBuffering/updated", showBufferingUi=True)
                 emit("model/safetyBuffering/updated", showBufferingUi=False)
                 self.assertFalse(notice.is_visible())
+                # A live screenshot should fit the mobile conversation and link to the original.
+                screenshot = page.screenshot()
+                with TemporaryDirectory() as cwd, self.settings(HITCH_HOME_DIR=Path(cwd)):
+                    instance.cwd = cwd
+                    (Path(cwd) / "mobile.png").write_bytes(screenshot)
+                    event = _serialize_event("item/completed", {
+                        "threadId": "session", "turnId": "turn", "item": {
+                            "id": "preview", "type": "agentMessage", "text": "![Mobile](mobile.png)",
+                        },
+                    }, instance=instance)
+                page.evaluate("data => streamHandlers.message({data})", event)
+                image = page.get_by_role("img", name="Mobile")
+                image.scroll_into_view_if_needed()
+                image.evaluate("el => el.decode()")
+                self.assertTrue(image.evaluate("el => el.width < el.naturalWidth && el.src === el.parentNode.href"))
+                self.assertLessEqual(page.evaluate("document.documentElement.scrollWidth"), 375)
                 retry()
                 page.evaluate("document.addEventListener('hitch:session-ended', e => e.preventDefault())")
                 page.evaluate("streamHandlers.end()")
