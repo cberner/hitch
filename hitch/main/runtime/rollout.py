@@ -359,6 +359,8 @@ def _history_message_record(
             "agent_message",
         }:
             return None
+        if payload["type"] == "agent_message" and active_user_identity is not None:
+            payload["history_item_id"] = payload.get("item_id")
         if payload.get("type") == "user_message" and active_user_identity is not None:
             event_timestamp = _iso_to_unix_timestamp(entry.get("timestamp"))
             client_id = payload.get("client_id")
@@ -1204,6 +1206,8 @@ def _agent_entry_from_event(
     }
     if "![" in text and isinstance(payload.get("item_id"), str):
         entry["image_item_id"] = payload["item_id"]
+    if isinstance(payload.get("history_item_id"), str):
+        entry["history_item_id"] = payload["history_item_id"]
     question_item_id = payload.get("async_question_item_id")
     if isinstance(question_item_id, str):
         entry["async_question_item_id"] = question_item_id

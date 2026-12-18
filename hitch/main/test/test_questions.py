@@ -591,6 +591,15 @@ class QuestionBrowserTests(SimpleTestCase):
                 page.evaluate("window.emit", {"method": "input/resolved", "payload": {"id": 1, "cancelled": True}})
                 self.assertIn("Question closed", first.inner_text())
                 self.assertTrue(page.locator("[data-pending-question-bar]").is_hidden())
+                # Inspect the first frame alone, before replay reaches the original resolution.
+                page.evaluate("window.emit", {"method": "input/requested", "payload": {
+                    "id": 5, "params": {"questions": [{"id": "choice", "question": "Already answered?"}]},
+                    "resolution": {"id": 5, "response": {"answers": {"choice": "Yes"}}},
+                }})
+                answered = page.locator('[data-input-request-id="5"]')
+                self.assertIn("Answers submitted", answered.inner_text())
+                self.assertEqual(answered.locator("button:enabled, textarea:enabled").count(), 0)
+                self.assertTrue(page.locator("[data-pending-question-bar]").is_hidden())
                 audit = {"method": "approval/resolved", "payload": {
                     "id": 42, "method": "mcpServer/elicitation/request", "automatic": True,
                     "decision": "accept", "params": {"serverName": "GitHub", "_meta": {

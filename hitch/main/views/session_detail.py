@@ -234,7 +234,7 @@ def session_history(request: HttpRequest, session_id: str) -> HttpResponse:
         before_offset=before_offset,
         partial_record_end=partial_record_end,
         message_target=common._SESSION_HISTORY_MESSAGE_TARGET,
-        active_user_identity=active_user_identity,
+        active_user_identity=active_user_identity if active_stream_owns_turn else None,
     )
     if page is None:
         raise Http404("history page not found")
@@ -429,11 +429,13 @@ def session_stream(request: HttpRequest, session_id: str) -> StreamingHttpRespon
             streaming.reload_stream(), content_type="text/event-stream"
         )
     elif active is not None:
+        try:
+            transcript_after = int(request.GET.get("transcript_after", "0"))
+        except ValueError:
+            transcript_after = 0
         response = StreamingHttpResponse(
             streaming.capacity_limited_stream(
-                streaming.stream_for_instance(
-                    active,
-                ),
+                streaming.stream_for_instance(active, transcript_after=transcript_after),
             ),
             content_type="text/event-stream",
         )

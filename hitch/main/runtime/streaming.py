@@ -24,13 +24,14 @@ import threading
 import time
 from collections.abc import Generator, Iterator
 from pathlib import Path
-from typing import Any
+from typing import Any, BinaryIO
 
 from django.db import close_old_connections
 
 from hitch.main.models import CodexInstance
-from hitch.main.runtime import codex_pool, reconciliation
+from hitch.main.runtime import codex_events, codex_pool, reconciliation
 from hitch.main.runtime.db import run_ignoring_database_locks
+from hitch.main.runtime.sdk_values import is_nonbool_int
 
 # Cadence at which we re-poll the events file when it has no new bytes. Short
 # enough that streamed deltas surface in near-real-time; long enough not to
@@ -75,9 +76,57 @@ _COMPACTABLE_TEXT_DELTA_METHODS = frozenset(
 _FILE_APPEAR_TIMEOUT = 30.0
 
 
+_PREVIEW_SEARCH_BYTES = 2 * 1024 * 1024
+_PREVIEW_STATE_METHODS = codex_events.GOAL_METHODS | {
+    codex_events.TASK_PLAN_UPDATED_METHOD,
+    "approval/requested", "approval/resolved", "input/requested", "input/resolved",
+}
+
+
+def preview_boundary(
+    instance: CodexInstance, entries: list[dict[str, Any]]
+) -> tuple[int, int] | None:
+    """Match a preview entry to the end of its complete worker event."""
+    candidates = {
+        entry["history_item_id"]: index for index, entry in enumerate(entries)
+        if entry.get("history_item_id")
+    }
+    if not candidates:
+        return None
+    # The rollout and log flush independently. Never infer a match from time,
+    # repeated message text, or a partially written record.
+    boundary = None
+    try:
+        with Path(instance.events_path).open("rb") as events:
+            size = events.seek(0, 2)
+            start = max(0, size - _PREVIEW_SEARCH_BYTES)
+            if start:
+                events.seek(start - 1)
+                events.readline(size - start + 1)
+            else:
+                events.seek(0)
+            while events.tell() < size:
+                line = events.readline(size - events.tell())
+                if not line.endswith(b"\n"):
+                    break
+                if b'"agentMessage"' not in line or _event_line_method(line) != "item/completed":
+                    continue
+                event = _decode_event_line(line)
+                payload = event.get("payload") if event else None
+                if not isinstance(payload, dict):
+                    continue
+                item_id = _event_item_id(payload)
+                if item_id in candidates and payload["item"].get("type") == "agentMessage":
+                    boundary = candidates[item_id], events.tell()
+    except OSError:
+        return None
+    return boundary
+
 
 def stream_for_instance(
     instance: CodexInstance,
+    *,
+    transcript_after: int = 0,
 ) -> Iterator[bytes]:
     """Yield SSE frames (as bytes) for a single CodexInstance.
 
@@ -117,36 +166,24 @@ def stream_for_instance(
     # forwarding only complete lines keeps the torn tail until the worker
     # finishes writing it.
     with path.open("rb") as fh:
-        buffer = b""
-        initial_backlog = True
         deadline = time.monotonic() + _MAX_STREAM_SECONDS
+        state: list[bytes] | None = _read_preview_state(fh, transcript_after)
+        buffer = b""
         while True:
             chunk = fh.read()
+            if state is not None:
+                buffer = yield from _emit_initial_backlog(chunk, state)
+                state = None
+            elif chunk:
+                buffer = yield from _emit_complete_lines(buffer + chunk)
             if chunk:
-                buffer += chunk
-                if initial_backlog:
-                    buffer = yield from _emit_initial_backlog(buffer)
-                    initial_backlog = False
-                else:
-                    buffer = yield from _emit_complete_lines(buffer)
                 continue
 
-            if initial_backlog:
-                initial_backlog = False
-
-            done = _is_done(instance.pk)
-            if done:
+            if _is_done(instance.pk):
                 # Drain anything the worker flushed after we last read so the
                 # final agent message / turn/completed event isn't dropped on
                 # the close race.
-                chunk = fh.read()
-                if chunk:
-                    buffer += chunk
-                if initial_backlog:
-                    buffer = yield from _emit_initial_backlog(buffer)
-                    initial_backlog = False
-                else:
-                    buffer = yield from _emit_complete_lines(buffer)
+                yield from _emit_complete_lines(buffer + fh.read())
                 yield _end_frame(_current_status(instance.pk))
                 return
 
@@ -224,7 +261,25 @@ def _emit_complete_lines(buffer: bytes) -> Generator[bytes, None, bytes]:
     return trailing
 
 
-def _emit_initial_backlog(buffer: bytes) -> Generator[bytes, None, bytes]:
+def _read_preview_state(fh: BinaryIO, transcript_after: int) -> list[bytes]:
+    """Scan older records for controls without retaining the full transcript."""
+    if transcript_after <= 0:
+        return []
+    state: list[bytes] = []
+    offset = 0
+    for line in fh:
+        offset += len(line)
+        if _event_line_method(line) in _PREVIEW_STATE_METHODS:
+            state.append(line.strip())
+        if offset >= transcript_after:
+            if offset == transcript_after and line.endswith(b"\n"):
+                return state
+            break
+    fh.seek(0)
+    return []
+
+
+def _emit_initial_backlog(buffer: bytes, state: list[bytes]) -> Generator[bytes, None, bytes]:
     """Emit already-written worker events without replaying completed deltas.
 
     A session page can attach to a long-running worker after thousands of events
@@ -235,6 +290,7 @@ def _emit_initial_backlog(buffer: bytes) -> Generator[bytes, None, bytes]:
     node.
     """
     lines, trailing = _split_complete_lines(buffer)
+    lines = state + lines
     methods = [_event_line_method(line) for line in lines]
     # Item starts distinguish new model work from background tool completions
     # when restoring a transient notice. Keep that ordering on warning replays.
@@ -244,6 +300,7 @@ def _emit_initial_backlog(buffer: bytes) -> Generator[bytes, None, bytes]:
         for method, line in zip(methods, lines, strict=True)
     ]
     completed_item_ids: set[str] = set()
+    resolutions: dict[int, dict[str, Any]] = {}
     latest_diff_index = next(
         (
             index
@@ -264,6 +321,8 @@ def _emit_initial_backlog(buffer: bytes) -> Generator[bytes, None, bytes]:
             item_id = _event_item_id(payload)
             if item_id:
                 completed_item_ids.add(item_id)
+        elif method == "input/resolved" and is_nonbool_int(request_id := payload.get("id")):
+            resolutions[request_id] = payload
 
     for index, (line, method, event) in enumerate(
         zip(lines, methods, events, strict=True)
@@ -286,7 +345,16 @@ def _emit_initial_backlog(buffer: bytes) -> Generator[bytes, None, bytes]:
         if not isinstance(payload, dict):
             yield _data_frame(line)
             continue
-        if method == "item/started":
+        if method == "input/requested" and is_nonbool_int(request_id := payload.get("id")):
+            resolution = resolutions.get(request_id)
+            if resolution is not None:
+                # Keep the original resolution too: a reconnecting browser
+                # may already have seen the request and ignore its replay.
+                if index < len(state) and not resolution.get("error"):
+                    continue
+                payload["resolution"] = resolution
+                line = json.dumps(event).encode()
+        elif method == "item/started":
             item_id = _event_item_id(payload)
             if item_id in completed_item_ids and not has_turn_notices:
                 continue
@@ -341,6 +409,7 @@ def _event_line_method(line: bytes) -> str:
 def _decode_backlog_event_line(method: str, line: bytes) -> dict[str, Any] | None:
     if (
         method not in _COMPACTABLE_TEXT_DELTA_METHODS
+        and method not in {"input/requested", "input/resolved"}
         and not (
             method in {"item/started", "item/completed"}
             and _has_text_item_type(line)

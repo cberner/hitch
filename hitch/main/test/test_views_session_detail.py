@@ -10,6 +10,7 @@ from types import SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock, patch
 
+from django.http import StreamingHttpResponse
 from django.test import (
     SimpleTestCase,
     TestCase,
@@ -50,6 +51,70 @@ from hitch.main.views import common as common_views
 
 
 class SessionDetailFastPathTests(TestCase):
+    @patch.object(common_views, "_SESSION_HISTORY_MIN_BYTES", 1)
+    @patch.object(rollout_module, "_HISTORY_SCAN_MAX_RECORDS", 2)
+    @patch("hitch.main.caches._start_models_refresh_thread")
+    @patch("hitch.main.runtime.codex_pool.worker_is_alive", return_value=True)
+    @patch("hitch.main.runtime.streaming._is_done", return_value=True)
+    def test_long_active_turn_replays_only_newer_items_and_restores_questions(self, *_mocks: MagicMock) -> None:
+        replies = [
+            _rollout_line("event_msg", {"type": "item_completed", "item": {
+                "type": "AgentMessage", "id": str(i), "content": [{"type": "Text", "text": f"Reply {i}"}],
+            }}) for i in range(4)
+        ]
+        path = _make_rollout(self, [
+            _rollout_line("event_msg", {"type": "user_message", "message": "Keep going"}), *replies,
+        ])
+        log = path.with_name("events.jsonl")
+        active = CodexInstance.objects.create(
+            pid=os.getpid(), thread_id="paged-questions", prompt="Keep going",
+            events_path=str(log), status=CodexInstance.STATUS_RUNNING,
+        )
+        CodexInstance.objects.filter(pk=active.pk).update(started_at=datetime(2025, 1, 5, tzinfo=UTC))
+        SessionMetadata.objects.create(thread_id=active.thread_id, codex_path=str(path))
+
+        def append(method: str, **payload: Any) -> None:
+            with log.open("a") as f:
+                f.write(json.dumps({"method": method, "payload": payload}) + "\n")
+
+        append("item/started", item={"type": "userMessage", "clientId": f"hitch-instance-{active.pk}"})
+        append("input/requested", id=1)
+        append("input/requested", id=2)
+        append("turn/plan/updated", plan=[])
+        url = reverse("session", args=[active.thread_id])
+        self.assertNotIn("transcript_after", self.client.get(url).context["stream_url"])
+        for i in range(4):
+            append("item/completed", item={"type": "agentMessage", "id": str(i), "text": f"Reply {i}"})
+        append("input/resolved", id=1, response={"answers": {"choice": "Done"}})
+        page = self.client.get(url)
+        self.assertContains(page, "Reply 3")
+        self.assertNotContains(page, "Reply 0")
+        self.assertNotContains(page, "data-pending-user")
+        self.assertContains(self.client.get(page.context["history_next_url"]), "Reply 0")
+        append("item/completed", item={"type": "agentMessage", "id": "4", "text": "New reply"})
+
+        def replay(response: Any) -> list[dict[str, Any]]:
+            stream = self.client.get(response.context["stream_url"])
+            assert isinstance(stream, StreamingHttpResponse)
+            return [json.loads(frame[6:]) for frame in stream.streaming_content if frame.startswith(b"data: ")]
+
+        events = replay(page)
+        self.assertEqual([event["method"] for event in events], [
+            "input/requested", "turn/plan/updated", "input/resolved", "item/completed",
+        ])
+        self.assertEqual(events[0]["payload"], {"id": 2})
+        self.assertEqual(events[-1]["payload"]["item"]["text"], "New reply")
+        append("input/resolved", id=2, cancelled=True)
+        self.assertEqual([event["method"] for event in replay(page)], [
+            "turn/plan/updated", "input/resolved", "item/completed", "input/resolved",
+        ])
+        full_page = self.client.get(url, {"history": "all"})
+        self.assertNotContains(full_page, "Reply 0")
+        full = replay(full_page)
+        self.assertEqual(full[4]["payload"]["item"]["text"], "Reply 0")
+        self.assertEqual(full[1]["payload"]["resolution"]["id"], 1)
+        self.assertTrue(full[2]["payload"]["resolution"]["cancelled"])
+
     @patch("hitch.main.caches._start_models_refresh_thread")
     def test_completed_session_keeps_mcp_approval_history_without_worker_events(self, _refresh: MagicMock) -> None:
         path = _make_rollout(self, _basic_session_rollout_lines("Open a PR", "Done"))

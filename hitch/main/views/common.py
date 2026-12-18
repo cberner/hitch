@@ -52,6 +52,7 @@ from hitch.main.runtime import (
     codex_pool,
     reconciliation,
     rollout,
+    streaming,
 )
 from hitch.main.runtime.input_images import (
     _INPUT_IMAGE_ACCEPT,
@@ -743,11 +744,18 @@ def _render_session_detail(
     active_turn_unresolved = bool(
         history_page is not None and history_page.active_turn_unresolved
     )
-    # Rollout and worker event files are independently flushed, so there is no
-    # lossless shared byte cursor between them. In fallback mode the rollout is
-    # the transcript source for this page lifecycle; SSE still replays from the
-    # beginning for controls and state, while the live root hides its transcript
-    # items to prevent a second rendering of the same turn.
+    # When the active turn extends beyond the preview, keep persisted messages
+    # through a shared completion. Pin this boundary across SSE reconnects.
+    transcript_after = 0
+    if (
+        history_page is not None and history_page.has_older
+        and active_instance is not None and active_stream_owns_turn
+        and not _entries_include_active_turn(entries, active_instance)
+    ):
+        shared = streaming.preview_boundary(active_instance, entries)
+        if shared is not None:
+            last_entry, transcript_after = shared
+            entries = entries[:last_entry + 1]
     show_active_worker_transcript = bool(
         _show_active_worker_transcript(active_instance)
         and not rollout_owns_active_turn
@@ -756,15 +764,16 @@ def _render_session_detail(
     if active_instance is not None:
         active_transcript_owner = (
             _ACTIVE_TRANSCRIPT_OWNER_ROLLOUT
-            if rollout_owns_active_turn
+            if rollout_owns_active_turn or transcript_after
             else _ACTIVE_TRANSCRIPT_OWNER_STREAM
         )
-    entries = _trim_in_progress_turn(
-        entries,
-        active_instance,
-        active_turn_unresolved=active_turn_unresolved,
-        active_stream_owns_turn=active_stream_owns_turn,
-    )
+    if not transcript_after:
+        entries = _trim_in_progress_turn(
+            entries,
+            active_instance,
+            active_turn_unresolved=active_turn_unresolved,
+            active_stream_owns_turn=active_stream_owns_turn,
+        )
     plan_mode_state = _thread_plan_mode_state(
         session_id,
         thread,
@@ -926,10 +935,7 @@ def _render_session_detail(
             # so a newer turn starting between render and EventSource
             # connect can't divert the live view away from the worker
             # the Stop button is wired to.
-            "stream_url": _stream_url_for(
-                session_id,
-                active_instance,
-            ),
+            "stream_url": _stream_url_for(session_id, active_instance, transcript_after),
             # The JS swaps the trailing ``0`` for the real ApprovalRequest
             # pk on each POST. Templating the URL server-side (rather than
             # building it in JS from a base path) keeps Django's URL
@@ -955,7 +961,7 @@ def _render_session_detail(
             # bubble while the stream catches up.
             "pending_user_prompt": (
                 ""
-                if rollout_owns_active_turn
+                if rollout_owns_active_turn or transcript_after
                 else _pending_user_prompt(active_instance or unstarted_instance)
             ),
             "pending_user_timestamp": _pending_user_timestamp(active_instance or unstarted_instance),
@@ -1581,6 +1587,7 @@ def _developer_instructions_for_project(
 def _stream_url_for(
     session_id: str,
     active_instance: CodexInstance | None,
+    transcript_after: int = 0,
 ) -> str:
     """Build the SSE URL for the session view, tagging it with the page's
     render-time view of the session state.
@@ -1598,6 +1605,8 @@ def _stream_url_for(
         "baseline": str(baseline_id) if baseline_id is not None else "",
         "active": str(active_id) if active_id is not None else "",
     }
+    if transcript_after:
+        query["transcript_after"] = str(transcript_after)
     qs = urlencode(query)
     return f"{reverse('session_stream', kwargs={'session_id': session_id})}?{qs}"
 

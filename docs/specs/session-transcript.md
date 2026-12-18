@@ -82,7 +82,8 @@ space used by repetitive reasoning, command, file-change, and web-search activit
 - `ST-question-lifecycle`: Each question request has an independent durable
   response. Multiple requests may remain pending and be answered in any order;
   reconnecting replays their state without duplicating controls. Never answer
-  automatically on a timer. A server cancellation, completed originating turn,
+  automatically on a timer. Questions already resolved in the replay window
+  must never appear pending, even briefly. A server cancellation, completed originating turn,
   stopped worker, or closed transport closes unanswered questions. A closed
   request rejects later answers and must not appear to have been answered.
 - `ST-question-workflows`: Show whether a question needs an answer before
@@ -221,7 +222,11 @@ space used by repetitive reasoning, command, file-change, and web-search activit
   external resources or unsafe HTML.
 - `ST-history-preview`: Large sessions initially render a bounded preview of
   recent persisted user and agent messages. Scrolling upward loads older
-  preview pages.
+  preview pages. When the active turn spans pages, use a shared completed
+  agent message ID to continue live updates after the persisted preview.
+  Keep this boundary on reconnect and restore pending questions, approvals,
+  goals and task plans from before it. Without a verified match, retain the
+  existing transcript ownership rules.
 - `ST-message-records`: Preview and full-history readers support both legacy
   message events and completed `UserMessage`/`AgentMessage` snapshots. Preserve
   user turn boundaries, image markers, and agent phases, and render assistant
