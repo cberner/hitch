@@ -2220,6 +2220,10 @@
                 wrap.appendChild(box);
                 insertBeforeLive(wrap);
                 inputRequests.set(id, { node: wrap, box, actions, answers, requiredQuestionIds, resolved: false });
+                if (payload.resolution) {
+                    handleInputResolved(payload.resolution);
+                    return;
+                }
                 updatePendingQuestions();
                 followRenderedContent();
             }
