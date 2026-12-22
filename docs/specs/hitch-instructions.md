@@ -9,14 +9,18 @@ setting, separately from personal/project instructions and user messages.
 
 ## Requirements
 
+- `HI-codex-prompts`: Leave the base prompt and collaboration instructions to
+  the running Codex app-server. Select Plan or Default explicitly when
+  switching modes and request the runtime's preset for that mode. After plan
+  approval, the Default instructions supersede the previous Plan instructions.
+  Keep Hitch guidance in the separate developer instructions.
 - `HI-questions`: Default Hitch guidance encourages concise questions that
   resolve meaningful ambiguity, learn preferences, and check direction during
-  longer tasks. Use `request_user_input_async` when available and independent
-  work can continue; incorporate answers as they arrive. Use blocking
-  `request_user_input` when the answer is needed before continuing, including
-  in Default mode, or when asynchronous input is unavailable. If neither tool
-  is available, ask in plain text. Required answers must precede dependent
-  work; unanswered questions never grant permission.
+  longer tasks. Follow the active Codex mode's guidance on when and how to
+  ask. For optional questions, prefer `request_user_input_async` when available
+  and independent work can continue. Incorporate answers as they arrive.
+  Required answers must precede dependent work. Unanswered questions never
+  grant permission.
 - Default guidance explains how to share a local image or screenshot in an
   agent message using Markdown, including the per-thread temporary directory.
 - Default guidance asks agents to check worker memory headroom before overlapping
