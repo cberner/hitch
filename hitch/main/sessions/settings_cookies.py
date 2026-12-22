@@ -136,7 +136,8 @@ _REASONING_EFFORT_MAX_LEN = 32
 # past the browser limit. ``_extra_system_prompt_cookie_fits`` enforces the byte
 # budget below; both checks run on save.
 _EXTRA_SYSTEM_PROMPT_MAX_LEN = 2500
-_HITCH_EXTRA_INSTRUCTIONS_MAX_LEN = max(2500, len(DEFAULT_HITCH_EXTRA_INSTRUCTIONS))
+# Preserve the previous limit for saved overrides when the default gets shorter.
+_HITCH_EXTRA_INSTRUCTIONS_MAX_LEN = max(2939, len(DEFAULT_HITCH_EXTRA_INSTRUCTIONS))
 
 # RFC 6265 only guarantees ~4096 bytes per cookie (name + value + attributes).
 # When a signed cookie crosses that line the browser silently drops it, so a

@@ -131,25 +131,6 @@ _APPROVAL_METHODS = frozenset(
         "item/fileChange/requestApproval",
     }
 )
-# Send default-mode instructions explicitly so approving a plan replaces the
-# prior Plan Mode developer block in model-visible history.
-_DEFAULT_COLLABORATION_INSTRUCTIONS = (
-    "# Collaboration Mode: Default\n\n"
-    "You are now in Default mode. Any previous instructions for other modes "
-    "(e.g. Plan mode) are no longer active.\n\n"
-    "Your active mode changes only when new developer instructions with a "
-    "different `<collaboration_mode>...</collaboration_mode>` change it; user "
-    "requests or tool descriptions do not change mode by themselves. Known "
-    "mode names are Plan and Default.\n\n"
-    "## request_user_input availability\n\n"
-    "Use the `request_user_input` tool only when it is listed in the available "
-    "tools for this turn.\n\n"
-    "In Default mode, strongly prefer making reasonable assumptions and "
-    "executing the user's request when clarification is unnecessary. Follow "
-    "the current developer instructions for asking questions. Never write a "
-    "multiple choice question as a textual assistant message.\n"
-)
-
 # How long the worker waits on a single approval before defaulting to
 # ``decline``. 30 minutes leaves plenty of slack for a user who stepped
 # away without holding a worker forever; ``decline`` is the safer
@@ -176,7 +157,6 @@ _PROMPT_USER = "prompt_user"
 _APPROVE_ALL = "approve_all"
 _DENY_ALL = "deny_all"
 _USER_REVIEWER_APPROVAL_MODES = frozenset({_PROMPT_USER, _APPROVE_ALL})
-_DEFAULT_COLLABORATION_MODE = "default"
 _CANCELLATION_POLL_INTERVAL = 0.1
 _CAPACITY_RETRY_INITIAL_SECONDS = 60
 _CAPACITY_RETRY_MAX_SECONDS = 30 * 60
@@ -1216,25 +1196,26 @@ def _start_ordinary_turn(
     collaboration_mode: str | None,
     plan_mode: bool,
 ) -> TurnHandle:
-    if plan_mode:
-        return _start_plan_turn(
+    if plan_mode or collaboration_mode == ModeKind.default.value:
+        if not model:
+            mode_name = "plan" if plan_mode else "default collaboration"
+            raise ValueError(f"{mode_name} mode requires a model")
+        if plan_mode and effort is None:
+            effort = _PLAN_MODE_REASONING_EFFORT
+        return _start_collaboration_turn(
             codex,
             thread,
             prompt=prompt,
             input_image_paths=input_image_paths,
-            model=model,
-            effort=effort,
-            sandbox_policy=sandbox_policy,
-            approval_mode=approval_mode,
-        )
-    if collaboration_mode == _DEFAULT_COLLABORATION_MODE:
-        return _start_default_collaboration_turn(
-            codex,
-            thread,
-            prompt=prompt,
-            input_image_paths=input_image_paths,
-            model=model,
-            effort=effort,
+            collaboration_mode=CollaborationMode(
+                mode=ModeKind.plan if plan_mode else ModeKind.default,
+                settings=CodexModeSettings(
+                    # Null asks the app-server for its current preset, including on Plan exit.
+                    developer_instructions=None,
+                    model=model,
+                    reasoning_effort=effort,
+                ),
+            ),
             sandbox_policy=sandbox_policy,
             approval_mode=approval_mode,
         )
@@ -1272,92 +1253,22 @@ def _start_ordinary_turn(
     return thread.turn(_turn_input(prompt, input_image_paths), **turn_kwargs)
 
 
-def _start_plan_turn(
-    codex: CodexApi,
-    thread: Thread,
-    *,
-    prompt: str,
-    input_image_paths: list[str] | None,
-    model: str | None,
-    effort: ReasoningEffort | None,
-    sandbox_policy: SandboxPolicy | None,
-    approval_mode: str | None,
-) -> TurnHandle:
-    if not model:
-        raise ValueError("plan mode requires a model")
-    collaboration_mode = CollaborationMode(
-        mode=ModeKind.plan,
-        settings=CodexModeSettings(
-            developer_instructions=None,
-            model=model,
-            reasoning_effort=effort or _PLAN_MODE_REASONING_EFFORT,
-        ),
-    )
-    return _start_collaboration_turn(
-        codex,
-        thread,
-        prompt=prompt,
-        input_image_paths=input_image_paths,
-        collaboration_mode=collaboration_mode,
-        sandbox_policy=sandbox_policy,
-        approval_mode=approval_mode,
-    )
-
-
-def _start_default_collaboration_turn(
-    codex: CodexApi,
-    thread: Thread,
-    *,
-    prompt: str,
-    input_image_paths: list[str] | None,
-    model: str | None,
-    effort: ReasoningEffort | None,
-    sandbox_policy: SandboxPolicy | None,
-    approval_mode: str | None,
-) -> TurnHandle:
-    if not model:
-        raise ValueError("default collaboration mode requires a model")
-    effort_value = effort.value if effort is not None else None
-    collaboration_mode = {
-        "mode": ModeKind.default.value,
-        "settings": {
-            "developer_instructions": _DEFAULT_COLLABORATION_INSTRUCTIONS,
-            "model": model,
-            "reasoning_effort": effort_value,
-        },
-    }
-    return _start_collaboration_turn(
-        codex,
-        thread,
-        prompt=prompt,
-        input_image_paths=input_image_paths,
-        collaboration_mode=collaboration_mode,
-        sandbox_policy=sandbox_policy,
-        approval_mode=approval_mode,
-    )
-
-
 def _start_collaboration_turn(
     codex: CodexApi,
     thread: Thread,
     *,
     prompt: str,
     input_image_paths: list[str] | None,
-    collaboration_mode: CollaborationMode | dict[str, Any],
+    collaboration_mode: CollaborationMode,
     sandbox_policy: SandboxPolicy | None,
     approval_mode: str | None,
 ) -> TurnHandle:
     typed_input = _typed_turn_input(prompt, input_image_paths)
     wire_input = [item.model_dump(mode="json", by_alias=True) for item in typed_input]
-    collaboration_payload = (
-        collaboration_mode
-        if isinstance(collaboration_mode, dict)
-        else collaboration_mode.model_dump(mode="json", by_alias=True)
-    )
     params: dict[str, Any] = {
         "threadId": thread.id,
         "input": wire_input,
-        "collaborationMode": collaboration_payload,
+        "collaborationMode": collaboration_mode.model_dump(mode="json", by_alias=True),
     }
     if sandbox_policy is not None:
         params["sandboxPolicy"] = sandbox_policy.model_dump(mode="json", by_alias=True)

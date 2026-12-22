@@ -58,7 +58,6 @@ from pydantic import BaseModel
 from hitch.main import formatting
 from hitch.main.management.commands import codex_worker as codex_worker_module
 from hitch.main.management.commands.codex_worker import (
-    _DEFAULT_COLLABORATION_INSTRUCTIONS,
     _bind_submitted_turn_handle,
     _forward_goal_notifications,
     _install_notification_sequencer,
@@ -854,9 +853,9 @@ class SpawnFailureTests(TestCase):
                 cwd="/repo", prompt="hi", hitch_extra_instructions="Hitch guidance",
             )
             self.assertEqual(instance.developer_instructions, "Codex project instructions")
-            self.assertEqual(
-                _thread_start_payload(codex)["developerInstructions"], "Codex project instructions\n\nHitch guidance",
-            )
+            payload = _thread_start_payload(codex)
+            self.assertNotIn("baseInstructions", payload)
+            self.assertEqual(payload["developerInstructions"], "Codex project instructions\n\nHitch guidance")
             with patch("hitch.main.runtime.app_server_pool.borrow_codex") as borrowed:
                 borrowed.return_value.__enter__.return_value = codex
                 manual = codex_pool._spawn_turn(
@@ -5485,6 +5484,21 @@ class CodexWorkerCommandTests(TestCase):
                 self.assertEqual(params.approvals_reviewer, ApprovalsReviewer.user)
 
     @patch("hitch.main.management.commands.codex_worker.Codex")
+    def test_collaboration_modes_require_a_model_before_turn_start(self, mock_codex: MagicMock) -> None:
+        codex = mock_codex.return_value.__enter__.return_value
+        for args, mode in (
+            (["--plan-mode"], "plan"),
+            (["--collaboration-mode", "default"], "default collaboration"),
+        ):
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as raw:
+                instance = self._make_instance(Path(raw))
+                with self.assertRaisesMessage(ValueError, f"{mode} mode requires a model"):
+                    call_command("codex_worker", "--instance-id", str(instance.pk), *args)
+                instance.refresh_from_db()
+                self.assertEqual(instance.status, CodexInstance.STATUS_FAILED)
+                codex._client._start_turn.assert_not_called()
+
+    @patch("hitch.main.management.commands.codex_worker.Codex")
     def test_collaboration_modes_post_raw_turn_params(self, mock_codex: MagicMock) -> None:
         """Collaboration mode is exposed as a raw turn-start field, so these
         modes use the raw params path instead of the typed ``Thread.turn``."""
@@ -5520,6 +5534,17 @@ class CodexWorkerCommandTests(TestCase):
                 },
             ),
             (
+                ["--collaboration-mode", "default", "--model", "gpt-5.4"],
+                {
+                    "mode": "default",
+                    "settings": {
+                        "developer_instructions": None,
+                        "reasoning_effort": None,
+                        "model": "gpt-5.4",
+                    },
+                },
+            ),
+            (
                 [
                     "--collaboration-mode",
                     "default",
@@ -5531,7 +5556,7 @@ class CodexWorkerCommandTests(TestCase):
                 {
                     "mode": "default",
                     "settings": {
-                        "developer_instructions": _DEFAULT_COLLABORATION_INSTRUCTIONS,
+                        "developer_instructions": None,
                         "reasoning_effort": "high",
                         "model": "gpt-5.4",
                     },
@@ -5580,16 +5605,7 @@ class CodexWorkerCommandTests(TestCase):
                     self.assertEqual(input_value[0]["text"], "hi")
                     self.assertEqual(input_value[1]["type"], "localImage")
                     self.assertEqual(input_value[1]["path"], str(image_path))
-                collaboration_mode = params["collaborationMode"]
-                assert isinstance(collaboration_mode, dict)
-                if expected["mode"] == "default":
-                    settings = collaboration_mode["settings"]
-                    assert isinstance(settings, dict)
-                    instructions = settings["developer_instructions"]
-                    assert isinstance(instructions, str)
-                    self.assertIn("You are now in Default mode", instructions)
-                    self.assertIn("previous instructions for other modes", instructions)
-                self.assertEqual(collaboration_mode, expected)
+                self.assertEqual(params["collaborationMode"], expected)
 
     @patch("hitch.main.management.commands.codex_worker.Codex")
     def test_plan_mode_forwards_sandbox_and_approval_overrides(

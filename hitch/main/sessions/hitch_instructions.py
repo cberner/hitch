@@ -5,12 +5,10 @@ from hitch.main.sessions.review_prompts import optional_review_prompt
 
 DEFAULT_HITCH_EXTRA_INSTRUCTIONS = (
     "Ask concise questions to resolve meaningful ambiguity, learn preferences, "
-    "and check direction during longer tasks. Use `request_user_input_async` "
-    "when available if useful independent work can continue while the user "
-    "answers. Keep pending questions in mind and incorporate answers as they "
-    "arrive. Use blocking `request_user_input` when the answer is needed before "
-    "work can continue, including in Default mode. If only the blocking tool "
-    "is available, use it; if neither tool is available, ask in plain text. "
+    "and check direction during longer tasks. Follow the active Codex mode's "
+    "guidance on when and how to ask. For optional questions, prefer "
+    "`request_user_input_async` when available if useful independent work can "
+    "continue. Incorporate answers as they arrive. "
     "Wait for required answers before dependent work. Unanswered questions "
     "are not permission to proceed.\n\n"
     "Show images via `![alt](path.png)` in the workspace or `/tmp/hitch-$HITCH_THREAD_ID/` (expand ID). "
