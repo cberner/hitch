@@ -475,12 +475,6 @@ def _run_turn(
     from hitch.main.sessions.model_settings import session_model_override
 
     os.environ["HITCH_THREAD_ID"] = instance.thread_id
-    os.environ["HITCH_CWD"] = instance.cwd
-    project_dir = Path(settings.BASE_DIR)
-    manage_py = Path(settings.BASE_DIR) / "manage.py"
-    os.environ["HITCH_PROJECT_DIR"] = str(project_dir)
-    os.environ["HITCH_MANAGE_PY"] = str(manage_py)
-    os.environ["HITCH_MANAGE_COMMAND"] = "uv"
     config = app_server_config(
         enable_memories=enable_memories,
         enable_user_input=True,
@@ -1732,7 +1726,7 @@ def _bind_submitted_turn_handle(
 ) -> None:
     """Bind a turn handle to the execution that accepted its user message.
 
-    When a persisted autonomous goal is active, app-server can return the
+    When a Codex thread goal is active, app-server can return the
     submission id from ``turn/start``. The matching user-message item's
     ``clientId`` proves which physical turn accepted this submission; unrelated
     goal continuations cannot claim the worker merely by starting later.

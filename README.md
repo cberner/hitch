@@ -8,9 +8,8 @@ for Codex. The `hitch.main` app owns the page views, form endpoints, SSE
 streaming endpoints, templates, and data model. Django's ORM stores durable
 application state in SQLite by default, including spawned Codex workers,
 approval and user-input handoffs, user settings, archived usage metadata, and
-Hitch-managed system-agent workflows. Codex conversation history still lives in
-Codex rollout files; Hitch reads those files directly when it needs details the
-SDK does not expose in the normal thread view.
+Swarm conversations. Hitch reads Codex rollout files directly for details
+that the SDK omits from the normal thread view.
 
 Runtime work is split between the Django request process and detached worker
 subprocesses. When a user starts or resumes a session, the view layer uses the
@@ -22,16 +21,14 @@ bridge browser approvals and structured input requests. The browser follows
 active turns through `EventSource`/Server-Sent Events, while optional managed
 git worktrees isolate agent edits under `~/.hitch/worktrees`.
 
-The `hitch.main` app is organized into four packages plus the web layer at
-the top level:
+### Components of `hitch.main`
 
 - `runtime/` -- the Codex worker/app-server runtime: `codex_pool` (worker
   spawning, app-server pooling, reconciliation), `codex_tools` (dynamic Hitch
   tools), `streaming` (SSE),
   `rollout`/`rollout_state` (rollout-file reading), `codex_events`,
   `disk_cleanup`, periodic maintenance, and process/host infrastructure.
-- `workflows/` -- agent-driven PR watch, `gh` CLI integration, PR handoff/stage
-  bookkeeping, and historical system-session identification.
+- `workflows/` -- PR watching, `gh` CLI integration, PR handoff, and stage tracking.
 - `sessions/` -- session-page support: entry/metadata display, settings and
   signed settings cookies, session indexing, stage derivation, and token
   usage.

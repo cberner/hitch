@@ -76,30 +76,21 @@ class CodexPersistenceTests(TestCase):
 
     def test_new_threads_resume_in_another_process_before_first_turn(self) -> None:
         # This needs a real runtime but no model, credentials, or network access.
-        for spawn_worker in (False, True):
-            with (
-                self.subTest(spawn_worker=spawn_worker),
-                _fresh_codex_home(),
-                patch(
-                    "hitch.main.runtime.codex_pool._launch_worker_process",
-                    return_value=SimpleNamespace(pid=1),
-                ),
-            ):
-                if spawn_worker:
-                    instance = codex_pool.spawn_new_session(cwd=os.getcwd(), prompt="Hi")
-                    thread_id = instance.thread_id
-                    thread_path = codex_pool.thread_path_for_instance(instance)
-                else:
-                    thread_id, thread_path = codex_pool.create_session_thread_with_path(
-                        cwd=os.getcwd(), name="Hi"
-                    )
-
-                self.assertTrue(thread_path)
-                self.assertTrue(Path(thread_path).is_file())
-                with Codex(config=codex_pool.app_server_config()) as codex:
-                    resumed = codex._client.thread_resume(thread_id)
-                    self.assertEqual(resumed.thread.id, thread_id)
-                    self.assertEqual(resumed.thread.turns, [])
+        with (
+            _fresh_codex_home(),
+            patch(
+                "hitch.main.runtime.codex_pool._launch_worker_process",
+                return_value=SimpleNamespace(pid=1),
+            ),
+        ):
+            instance = codex_pool.spawn_new_session(cwd=os.getcwd(), prompt="Hi")
+            thread_path = codex_pool.thread_path_for_instance(instance)
+            self.assertTrue(thread_path)
+            self.assertTrue(Path(thread_path).is_file())
+            with Codex(config=codex_pool.app_server_config()) as codex:
+                resumed = codex._client.thread_resume(instance.thread_id)
+                self.assertEqual(resumed.thread.id, instance.thread_id)
+                self.assertEqual(resumed.thread.turns, [])
 
 
 @tag("integration")

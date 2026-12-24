@@ -53,34 +53,6 @@ class ManagedWorktreeTests(SimpleTestCase):
             self.assertRegex(branch, r"^hitch/source-repo/\d{14}-[0-9a-f]{8}$")
             self.assertEqual((worktree / "README.md").read_text(), "hello\n")
 
-    def test_creates_worktree_from_base_ref_with_hooks_disabled(self) -> None:
-        with tempfile.TemporaryDirectory() as raw:
-            root = Path(raw)
-            repo = root / "source"
-            managed = root / "managed"
-            _init_repo(repo)
-            _git(repo, "checkout", "-b", "release")
-            (repo / "README.md").write_text("release\n")
-            _git(repo, "add", "README.md")
-            _git(repo, "commit", "-m", "release")
-            _git(repo, "checkout", "master")
-            hook = repo / ".git" / "hooks" / "post-checkout"
-            hook.write_text("#!/bin/sh\ntouch ../hook-ran\nexit 1\n")
-            hook.chmod(0o755)
-
-            with override_settings(HITCH_WORKTREES_DIR=managed):
-                managed_worktree = create_worktree_for_session(
-                    str(repo),
-                    base_ref="refs/heads/release",
-                    disable_hooks=True,
-                )
-
-            self.assertEqual(
-                (managed_worktree.path / "README.md").read_text(), "release\n"
-            )
-            self.assertFalse((repo.parent / "hook-ran").exists())
-            self.assertEqual(_git(repo, "branch", "--show-current"), "master")
-
     def test_creates_orphan_worktree_for_unborn_head(self) -> None:
         with tempfile.TemporaryDirectory() as raw:
             root = Path(raw)
@@ -289,11 +261,7 @@ class ManagedWorktreeTests(SimpleTestCase):
         # ``worktree add -b`` creates the branch and admin entry before the
         # checkout; a failure mid-add (e.g. a timeout SIGKILLing git) must not
         # strand them, or every retry leaks another branch.
-        def _fail_after_partial_add(
-            repo: Path, args: list[str], *, disable_hooks: bool
-        ) -> None:
-            branch = args[args.index("-b") + 1]
-            path = Path(args[args.index("-b") + 2])
+        def _fail_after_partial_add(repo: Path, branch: str, path: Path) -> None:
             _git(repo, "branch", branch)
             path.mkdir(parents=True, exist_ok=True)
             (path / "partial.txt").write_text("partial checkout\n")

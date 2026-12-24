@@ -21,5 +21,8 @@ archive state and checkout protections. Native Codex subagents remain excluded
 from the main session list and available through the Agent picker. Retired
 threads follow the ordinary archived-session checkout retention policy.
 
-[Swarm](swarm.md) replaces the proposal workflow. Codex's own in-session goal events remain part of the
+[Swarm](swarm.md) replaces the proposal workflow. Workers no longer export
+the environment variables for the proposal command. New sessions take their
+initial title from the first line of the prompt, with “New session” as the
+fallback. Codex's own in-session goal events remain part of the
 [session transcript](session-transcript.md).
