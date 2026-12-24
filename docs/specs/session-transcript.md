@@ -232,8 +232,10 @@ space used by repetitive reasoning, command, file-change, and web-search activit
   external resources or unsafe HTML.
 - `ST-history-preview`: Large sessions initially render a bounded preview of
   recent persisted user and agent messages. Scrolling upward loads older
-  preview pages. When the active turn spans pages, use a shared completed
-  agent message ID to continue live updates after the persisted preview.
+  preview pages. An earlier page arriving after Jump to latest must keep
+  the reader at the bottom and following live updates. When the active turn
+  spans pages, look past tool-only pages within a bounded search and use a
+  shared completed agent message ID to continue live updates after the persisted preview.
   Keep this boundary on reconnect and restore pending questions, approvals,
   goals and task plans from before it. Without a verified match, retain the
   existing transcript ownership rules.

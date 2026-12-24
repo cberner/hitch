@@ -20,6 +20,7 @@ blocking WSGI request thread.
 from __future__ import annotations
 
 import json
+import mmap
 import threading
 import time
 from collections.abc import Generator, Iterator
@@ -76,11 +77,31 @@ _COMPACTABLE_TEXT_DELTA_METHODS = frozenset(
 _FILE_APPEAR_TIMEOUT = 30.0
 
 
-_PREVIEW_SEARCH_BYTES = 2 * 1024 * 1024
+_PREVIEW_SEARCH_BYTES = 64 * 1024 * 1024
+_PREVIEW_EVENT_MAX_BYTES = 2 * 1024 * 1024
 _PREVIEW_STATE_METHODS = codex_events.GOAL_METHODS | {
     codex_events.TASK_PLAN_UPDATED_METHOD,
     "approval/requested", "approval/resolved", "input/requested", "input/resolved",
 }
+
+
+def _preview_agent_lines(log: mmap.mmap) -> Iterator[tuple[bytes, int]]:
+    """Yield candidate records newest first, skipping incomplete lines at either edge."""
+    # Commands can fill megabytes in both start and completion events. Skip
+    # their bodies without copying the whole tail into memory.
+    start = max(0, len(log) - _PREVIEW_SEARCH_BYTES)
+    end = log.rfind(b"\n", start)
+    while end > start:
+        marker = log.rfind(b'"agentMessage"', start, end)
+        if marker < 0:
+            break
+        line_start = log.rfind(b"\n", max(0, start - 1), marker) + 1
+        if line_start < start:
+            break
+        after = log.find(b"\n", marker, end + 1) + 1
+        if after - line_start <= _PREVIEW_EVENT_MAX_BYTES:
+            yield log[line_start:after], after
+        end = line_start - 1
 
 
 def preview_boundary(
@@ -95,32 +116,25 @@ def preview_boundary(
         return None
     # The rollout and log flush independently. Never infer a match from time,
     # repeated message text, or a partially written record.
-    boundary = None
     try:
         with Path(instance.events_path).open("rb") as events:
             size = events.seek(0, 2)
-            start = max(0, size - _PREVIEW_SEARCH_BYTES)
-            if start:
-                events.seek(start - 1)
-                events.readline(size - start + 1)
-            else:
-                events.seek(0)
-            while events.tell() < size:
-                line = events.readline(size - events.tell())
-                if not line.endswith(b"\n"):
-                    break
-                if b'"agentMessage"' not in line or _event_line_method(line) != "item/completed":
-                    continue
-                event = _decode_event_line(line)
-                payload = event.get("payload") if event else None
-                if not isinstance(payload, dict):
-                    continue
-                item_id = _event_item_id(payload)
-                if item_id in candidates and payload["item"].get("type") == "agentMessage":
-                    boundary = candidates[item_id], events.tell()
+            if not size:
+                return None
+            with mmap.mmap(events.fileno(), size, access=mmap.ACCESS_READ) as log:
+                for line, after in _preview_agent_lines(log):
+                    if _event_line_method(line) != "item/completed":
+                        continue
+                    event = _decode_event_line(line)
+                    payload = event.get("payload") if event else None
+                    if not isinstance(payload, dict):
+                        continue
+                    item_id = _event_item_id(payload)
+                    if item_id in candidates and payload["item"].get("type") == "agentMessage":
+                        return candidates[item_id], after
     except OSError:
         return None
-    return boundary
+    return None
 
 
 def stream_for_instance(

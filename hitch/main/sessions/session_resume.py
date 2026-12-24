@@ -259,11 +259,19 @@ def _metadata_resume_for_inactive_session(
     history_page: rollout.SessionHistoryPage | None = None
     rollout_data: rollout.SessionDetailData | None
     if history_message_target is not None:
-        history_page = rollout.session_history_page(
-            rollout_path,
-            message_target=history_message_target,
-            active_user_identity=active_user_identity,
-        )
+        # Tool output can fill several pages after the last agent message.
+        # Find a candidate for live replay without scanning the entire rollout.
+        page_limit = 4 if active_instance is not None else 1
+        for _ in range(page_limit):
+            history_page = rollout.session_history_page(
+                rollout_path,
+                before_offset=history_page.start_offset if history_page else None,
+                partial_record_end=history_page.partial_record_end if history_page else None,
+                message_target=history_message_target,
+                active_user_identity=active_user_identity,
+            )
+            if history_page is None or history_page.flat_entries or not history_page.has_older:
+                break
         if history_page is None:
             return None
         rollout_data = rollout.SessionDetailData(
