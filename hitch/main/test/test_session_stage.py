@@ -2,6 +2,7 @@ from django.test import SimpleTestCase
 
 from hitch.main.models import CodexInstance
 from hitch.main.sessions import agent_tasks, session_stage
+from hitch.main.sessions.review_prompts import REVIEW_PROMPT
 
 
 def _active_instance(agent_kind: str) -> CodexInstance:
@@ -39,9 +40,7 @@ class SessionStageTests(SimpleTestCase):
             entries=[
                 {
                     "kind": "user",
-                    "text": agent_tasks.review_task(
-                        prepare_pull_request=False
-                    ).prompt,
+                    "text": REVIEW_PROMPT,
                 }
             ]
         )

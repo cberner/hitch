@@ -342,9 +342,6 @@
           enctype="multipart/form-data"
           action="{{ send_message_url }}"
           data-composer
-          data-pr-prompt="{{ pr_slash_prompt }}"
-          data-fix-pr-prompt="{{ fix_pr_slash_command }}"
-          data-qa-prompt="{{ qa_slash_prompt }}"
           data-stream-url="{{ stream_url }}"
           data-plan-mode="{{ default_plan_mode|yesno:'true,false' }}"
           data-initial-plan-mode="{{ default_plan_mode|yesno:'true,false' }}">
@@ -357,27 +354,12 @@
         </div>
         <div class="composer-inner">
             <div class="composer-command" data-slash-command>
-                <button type="button" class="slash-trigger" aria-label="Slash commands" aria-haspopup="menu" aria-expanded="false" aria-pressed="{{ default_plan_mode|yesno:'true,false' }}" data-slash-trigger>/</button>
+                <button type="button" class="slash-trigger" aria-label="Slash commands" aria-haspopup="menu" aria-expanded="false" data-slash-trigger>/</button>
                 <div class="slash-menu" role="menu" data-slash-menu hidden>
-                    <button type="button" role="menuitemcheckbox" aria-checked="{{ default_plan_mode|yesno:'true,false' }}" data-slash-plan>
-                        <span class="slash-menu-title">Plan mode</span>
-                    </button>
-                    <button type="button" role="menuitem" data-slash-pr>
-                        <span class="slash-menu-title">PR</span>
-                    </button>
-                    <button type="button" role="menuitem" data-slash-pr-now>
-                        <span class="slash-menu-title">PR now</span>
-                    </button>
-                    {% if pr_url %}
-                    <button type="button" role="menuitem" data-slash-fix-pr>
-                        <span class="slash-menu-title">Fix PR</span>
-                    </button>
-                    {% endif %}
-                    <button type="button" role="menuitem" data-slash-qa>
-                        <span class="slash-menu-title">QA</span>
-                    </button>
+                    <a href="{{ btw_url }}" role="menuitem" data-slash-btw>/btw · Ask a side question</a>
                 </div>
             </div>
+            <button type="button" class="plan-toggle" aria-label="Plan mode" aria-pressed="{{ default_plan_mode|yesno:'true,false' }}" data-plan-toggle>Plan</button>
             <label class="composer-attachment" data-image-button>
                 Image
                 <input type="file"

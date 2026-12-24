@@ -55,8 +55,7 @@ setting, separately from personal/project instructions and user messages.
   exception. Do not infer instructions from prose or replace an unknown
   baseline with current configuration.
 - `HI-user-text`: Automatic workflows do not append anything to the user's
-  prompt. Stored historical messages remain intact and visible. Manual
-  review/PR shortcuts remain explicit requests and do not depend on the setting.
+  prompt. Stored historical messages remain intact and visible.
 - `HI-visible`: A session exposes the saved instruction fields for its active
   or latest turn, including the selected workflow, without recomputing them
   from current settings. Explicitly empty snapshots show Disabled; legacy

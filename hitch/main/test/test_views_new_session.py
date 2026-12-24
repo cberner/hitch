@@ -58,8 +58,6 @@ from hitch.main.test.views_helpers import (
     _LAST_SELECTED_REPO_COOKIE,
     _MODEL_COOKIE,
     _PNG_BYTES,
-    _PR_PROMPT,
-    _QA_PROMPT,
     _SANDBOX_COOKIE,
     _USE_WORKTREES_COOKIE,
     _WEB_SEARCH_COOKIE,
@@ -474,75 +472,22 @@ class NewSessionViewTests(TestCase):
         self.assertNotIn("/tmp/private", error)
 
 
-    @patch("hitch.main.runtime.codex_pool._spawn_turn")
-    @patch("hitch.main.runtime.codex_pool.create_session_thread")
     @patch("hitch.main.views.common.Codex")
+    @patch("hitch.main.runtime.codex_pool.spawn_new_session")
     @patch("hitch.main.repos.discover_repos")
-    def test_new_session_rejects_review_task_images_before_side_effects(
-        self,
-        mock_discover: MagicMock,
-        mock_codex: MagicMock,
-        mock_create_thread: MagicMock,
-        mock_spawn: MagicMock,
+    def test_new_session_treats_commands_as_literal_text(
+        self, discover: MagicMock, spawn: MagicMock, codex: MagicMock,
     ) -> None:
-        mock_discover.return_value = [Path(self.REPO)]
-        _setup_codex(mock_codex, models=[])
-
-        for prompt in ("/pr", "/pr-now", "/qa"):
+        discover.return_value = [Path(self.REPO)]
+        _setup_codex(codex)
+        for prompt in ("/plan something", "/pr", "/pr-now", "/qa", "/fix-pr", "/btw"):
             with self.subTest(prompt=prompt):
-                response = self.client.post(
-                    reverse("new_session"),
-                    data={
-                        "prompt": prompt,
-                        "cwd": self.REPO,
-                        "input_images": SimpleUploadedFile(
-                            "screen.png", _PNG_BYTES, content_type="image/png"
-                        ),
-                    },
-                )
-
-                self.assertContains(
-                    response,
-                    "image attachments are not supported for review or PR tasks",
-                    status_code=400,
-                )
-                mock_create_thread.assert_not_called()
-                mock_spawn.assert_not_called()
-
-    @patch("hitch.main.runtime.codex_pool._spawn_turn")
-    @patch("hitch.main.runtime.codex_pool.create_session_thread")
-    @patch("hitch.main.views.common.Codex")
-    @patch("hitch.main.repos.discover_repos")
-    def test_new_session_pr_now_spawns_ordinary_publish_turn(
-        self,
-        mock_discover: MagicMock,
-        mock_codex: MagicMock,
-        mock_create_thread: MagicMock,
-        mock_spawn: MagicMock,
-    ) -> None:
-        mock_discover.return_value = [Path(self.REPO)]
-        mock_create_thread.return_value = "pr-now-thread"
-        _setup_codex(mock_codex, models=[_make_model("gpt-5.4", is_default=True)])
-
-        response = self.client.post(
-            reverse("new_session"),
-            data={"prompt": "/PR-NOW", "cwd": self.REPO, "plan_mode": "true"},
-        )
-
-        self.assertEqual(response.status_code, 302)
-        mock_create_thread.assert_called_once_with(
-            cwd=self.REPO,
-            name=_PR_PROMPT,
-            developer_instructions=None,
-            model="gpt-5.4",
-            enable_memories=False,
-        )
-        kwargs = mock_spawn.call_args.kwargs
-        self.assertEqual(kwargs["thread_id"], "pr-now-thread")
-        self.assertEqual(kwargs["prompt"], agent_tasks.publish_pr_task().prompt)
-        self.assertEqual(kwargs["hitch_extra_instructions"], hitch_instructions_for_turn(None))
-        self.assertEqual(kwargs["agent_kind"], agent_tasks.PR_PUBLISH_AGENT_KIND)
-        self.assertNotIn("workflow_id", kwargs)
+                spawn.reset_mock()
+                spawn.return_value = SimpleNamespace(thread_id=prompt[1:])
+                response = self.client.post(reverse("new_session"), {"prompt": prompt, "cwd": self.REPO})
+                self.assertEqual(response.status_code, 302)
+                self.assertEqual(spawn.call_args.kwargs["prompt"], prompt)
+                self.assertNotIn("plan_mode", spawn.call_args.kwargs)
 
     @patch("hitch.main.views.common._save_posted_input_images")
     @patch("hitch.main.views.common.Codex")
@@ -1200,7 +1145,7 @@ class NewSessionViewTests(TestCase):
     @patch("hitch.main.views.common.Codex")
     @patch("hitch.main.runtime.codex_pool.spawn_new_session")
     @patch("hitch.main.repos.discover_repos")
-    def test_plan_slash_command_allows_image_only_prompt(
+    def test_plan_mode_allows_image_only_prompt(
         self,
         mock_discover: MagicMock,
         mock_spawn: MagicMock,
@@ -1217,7 +1162,7 @@ class NewSessionViewTests(TestCase):
             response = self.client.post(
                 reverse("new_session"),
                 data={
-                    "prompt": "/plan",
+                    "plan_mode": "true",
                     "cwd": self.REPO,
                     "input_images": SimpleUploadedFile("screen.png", _PNG_BYTES, content_type="image/png"),
                 },
@@ -1233,287 +1178,6 @@ class NewSessionViewTests(TestCase):
             plan_mode=True,
             input_image_paths=image_paths,
         )
-
-    @patch("hitch.main.runtime.codex_pool._spawn_turn")
-    @patch("hitch.main.views.common.Codex")
-    @patch("hitch.main.runtime.codex_pool.create_session_thread")
-    @patch("hitch.main.views.common.create_worktree_for_session")
-    @patch("hitch.main.repos.discover_repos")
-    def test_new_session_review_and_pr_shortcuts_spawn_ordinary_turns(
-        self,
-        mock_discover: MagicMock,
-        mock_create_worktree: MagicMock,
-        mock_create_thread: MagicMock,
-        mock_codex: MagicMock,
-        mock_turn: MagicMock,
-    ) -> None:
-        mock_discover.return_value = [Path(self.REPO)]
-        codex = _setup_codex(mock_codex, models=[_make_model("gpt-5.4", is_default=True)])
-        cases: list[
-            tuple[
-                str,
-                dict[str, str],
-                dict[str, str],
-                dict[str, Any],
-                dict[str, Any],
-            ]
-        ] = [
-            (
-                "pr",
-                {"prompt": "/PR", "cwd": self.REPO, "plan_mode": "true"},
-                {
-                    _MODEL_COOKIE: "gpt-5.4",
-                    "hitch_reasoning_effort": "high",
-                    _WEB_SEARCH_COOKIE: "live",
-                    _EXTRA_SYSTEM_PROMPT_COOKIE: _encode_extra_system_prompt("Use repo conventions."),
-                },
-                {
-                    "name": _PR_PROMPT,
-                    "developer_instructions": "Use repo conventions.",
-                    "model": "gpt-5.4",
-                    "web_search_mode": "live",
-                },
-                {
-                    "model": "gpt-5.4",
-                    "reasoning_effort": "high",
-                    "developer_instructions": "Use repo conventions.",
-                    "web_search_mode": "live",
-                },
-            ),
-            (
-                "qa",
-                {
-                    "prompt": "/QA",
-                    "cwd": self.REPO,
-                    "plan_mode": "true",
-                    "web_search_mode": "disabled",
-                },
-                {},
-                {
-                    "name": _QA_PROMPT,
-                    "developer_instructions": None,
-                    "model": "gpt-5.4",
-                    "web_search_mode": "disabled",
-                },
-                {
-                    "model": "gpt-5.4",
-                    "reasoning_effort": "high",
-                    "developer_instructions": None,
-                    "web_search_mode": "disabled",
-                },
-            ),
-            (
-                "pr uses selected repo when worktrees enabled",
-                {"prompt": "/pr", "cwd": self.REPO},
-                {_USE_WORKTREES_COOKIE: "true"},
-                {"name": _PR_PROMPT, "developer_instructions": None, "model": None},
-                {
-                    "model": None,
-                    "reasoning_effort": None,
-                    "developer_instructions": None,
-                },
-            ),
-        ]
-
-        for index, ((label, data, cookies, thread_kwargs, task_settings), guidance_override) in enumerate(
-            product(cases, (None, "Use my Hitch workflow.", ""))
-        ):
-            with self.subTest(label=label, guidance_override=guidance_override):
-                self._clear_models_cache()
-                client = Client()
-                codex.models.return_value.data = (
-                    [] if cookies.get(_USE_WORKTREES_COOKIE) == "true" else [_make_model("gpt-5.4", is_default=True)]
-                )
-                mock_create_thread.return_value = f"thread-{index}"
-                mock_create_thread.reset_mock()
-                mock_create_worktree.reset_mock()
-                mock_turn.reset_mock()
-                _seed_cookies(
-                    client,
-                    **cookies,
-                    **{_HITCH_EXTRA_INSTRUCTIONS_COOKIE: _encode_hitch_extra_instructions_cookie(guidance_override)},
-                )
-
-                response = client.post(reverse("new_session"), data=data)
-
-                self.assertEqual(response.status_code, 302)
-                mock_create_worktree.assert_not_called()
-                mock_create_thread.assert_called_once_with(
-                    cwd=self.REPO,
-                    enable_memories=False,
-                    **thread_kwargs,
-                )
-                task = agent_tasks.review_task(
-                    prepare_pull_request=label != "qa"
-                )
-                mock_turn.assert_called_once_with(
-                    thread_id=f"thread-{index}",
-                    cwd=self.REPO,
-                    prompt=task.prompt,
-                    hitch_extra_instructions=hitch_instructions_for_turn(guidance_override),
-                    new_thread=True,
-                    sandbox_policy=None,
-                    approval_mode="auto_review",
-                    enable_memories=False,
-                    user_message_index=0,
-                    agent_kind=task.agent_kind,
-                    **task_settings,
-                )
-
-    @patch("hitch.main.runtime.codex_pool._spawn_turn")
-    @patch("hitch.main.views.common.Codex")
-    @patch("hitch.main.runtime.codex_pool.create_session_thread")
-    @patch("hitch.main.repos.pull_default_branch_from_origin")
-    def test_qa_with_auto_pull_enabled_preserves_dirty_checkout(
-        self,
-        mock_pull: MagicMock,
-        mock_create_thread: MagicMock,
-        mock_codex: MagicMock,
-        mock_turn: MagicMock,
-    ) -> None:
-        project = _make_project(repo_path=self.REPO, auto_pull_enabled=True)
-        mock_pull.side_effect = repos_module.AutoPullError("project repository has uncommitted changes")
-        mock_create_thread.return_value = "dirty-qa-thread"
-        _setup_codex(mock_codex, models=[])
-
-        response = self.client.post(
-            reverse("new_session"),
-            data={"prompt": "/qa", "project": str(project.pk)},
-        )
-
-        self.assertEqual(response.status_code, 302)
-        mock_pull.assert_not_called()
-        mock_create_thread.assert_called_once()
-        mock_turn.assert_called_once()
-
-    @patch("hitch.main.runtime.codex_pool._spawn_turn")
-    @patch("hitch.main.views.common.Codex")
-    @patch("hitch.main.runtime.codex_pool.create_session_thread")
-    @patch("hitch.main.repos.discover_repos")
-    def test_coding_agent_proposal_qa_slash_does_not_persist_global_auto_review(
-        self,
-        mock_discover: MagicMock,
-        mock_create_thread: MagicMock,
-        mock_codex: MagicMock,
-        mock_turn: MagicMock,
-    ) -> None:
-        # A coding-agent proposal leaves the inbox's
-        # auto-review inputs empty, so the proposal did not request auto-review.
-        # Only proposal-requested Auto-PR settings carry forward after /qa.
-        mock_discover.return_value = [Path(self.REPO)]
-        _setup_codex(mock_codex, models=[_make_model("gpt-5.4", is_default=True)])
-        mock_create_thread.return_value = "coding-proposal-thread"
-        project = _make_project(repo_path=self.REPO)
-        proposal = ProposedSession.objects.create(
-            project=project,
-            title="Tidy up logging",
-        )
-        client = Client()
-        _seed_cookies(client, **{_AUTO_PR_COOKIE: "true"})
-
-        response = client.post(
-            reverse("new_session"),
-            data={
-                "prompt": "/qa",
-                "cwd": self.REPO,
-                "proposed_session": str(proposal.pk),
-            },
-        )
-
-        self.assertEqual(response.status_code, 302)
-        mock_turn.assert_called_once()
-        proposal.refresh_from_db()
-        self.assertEqual(proposal.outcome_status, ProposedSession.OUTCOME_ACCEPTED)
-        metadata = SessionMetadata.objects.get(thread_id="coding-proposal-thread")
-        self.assertFalse(metadata.auto_pr_enabled)
-
-    @patch("hitch.main.runtime.codex_pool._spawn_turn")
-    @patch("hitch.main.views.common.Codex")
-    @patch("hitch.main.runtime.codex_pool.create_session_thread")
-    @patch("hitch.main.repos.discover_repos")
-    def test_proposal_qa_thread_create_failure_resets_start_claim(
-        self,
-        mock_discover: MagicMock,
-        mock_create_thread: MagicMock,
-        mock_codex: MagicMock,
-        mock_turn: MagicMock,
-    ) -> None:
-        mock_discover.return_value = [Path(self.REPO)]
-        _setup_codex(mock_codex, models=[])
-        project = _make_project(repo_path=self.REPO)
-        proposal = ProposedSession.objects.create(
-            project=project,
-            title="Tidy up logging",
-        )
-        mock_create_thread.side_effect = RuntimeError("thread failed")
-
-        with self.assertRaises(RuntimeError):
-            self.client.post(
-                reverse("new_session"),
-                data={
-                    "prompt": "/qa",
-                    "cwd": self.REPO,
-                    "proposed_session": str(proposal.pk),
-                },
-            )
-
-        mock_turn.assert_not_called()
-        proposal.refresh_from_db()
-        self.assertEqual(proposal.outcome_status, ProposedSession.OUTCOME_UNSET)
-        self.assertIsNone(proposal.accepted_session)
-        self.assertNotIn(
-            ProposedSession.ACCEPTED_SESSION_START_CLAIMED_AT_METADATA_KEY,
-            proposal.outcome_metadata,
-        )
-
-    @patch("hitch.main.runtime.codex_pool._spawn_turn")
-    @patch("hitch.main.views.common.Codex")
-    @patch("hitch.main.runtime.codex_pool.create_session_thread")
-    @patch("hitch.main.repos.discover_repos")
-    def test_proposal_qa_start_claim_tracks_worker_handoff(
-        self,
-        mock_discover: MagicMock,
-        mock_create_thread: MagicMock,
-        mock_codex: MagicMock,
-        mock_turn: MagicMock,
-    ) -> None:
-        mock_discover.return_value = [Path(self.REPO)]
-        _setup_codex(mock_codex, models=[])
-        project = _make_project(repo_path=self.REPO)
-        proposal = ProposedSession.objects.create(
-            project=project,
-            title="Tidy up logging",
-        )
-        mock_create_thread.return_value = "proposal-qa-thread"
-        for failure_target, started in (
-            ("hitch.main.runtime.codex_pool._spawn_turn", False),
-            ("hitch.main.sessions.lifecycle._acquire", False),
-            ("hitch.main.sessions.session_index.upsert_local_session", True),
-        ):
-            with (
-                self.subTest(failure_target=failure_target),
-                patch(failure_target, side_effect=RuntimeError("start failed")),
-                self.assertRaisesRegex(RuntimeError, "start failed"),
-            ):
-                self.client.post(
-                    reverse("new_session"),
-                    data={
-                        "prompt": "/qa",
-                        "cwd": self.REPO,
-                        "proposed_session": str(proposal.pk),
-                    },
-                )
-
-            proposal.refresh_from_db()
-            self.assertEqual(
-                proposal.outcome_status,
-                ProposedSession.OUTCOME_ACCEPTED if started else ProposedSession.OUTCOME_UNSET,
-            )
-            self.assertIsNone(proposal.accepted_session)
-            self.assertEqual(
-                ProposedSession.ACCEPTED_SESSION_START_CLAIMED_AT_METADATA_KEY in proposal.outcome_metadata,
-                started,
-            )
 
     @patch("hitch.main.views.common.Codex")
     @patch("hitch.main.runtime.codex_pool.spawn_new_session")
@@ -1857,11 +1521,14 @@ class NewSessionViewTests(TestCase):
                 textarea = page.locator("#new-session-prompt")
                 project_select = page.locator("[data-new-session-project]")
                 visible_entries = history.locator("[data-recent-prompt]:visible")
-                slash_bounds = page.locator("[data-slash-trigger]").bounding_box()
+                plan_bounds = page.locator("[data-plan-toggle]").bounding_box()
                 trigger_bounds = trigger.bounding_box()
-                assert slash_bounds is not None and trigger_bounds is not None
-                self.assertEqual(slash_bounds["x"], trigger_bounds["x"])
-                self.assertGreater(trigger_bounds["y"], slash_bounds["y"] + slash_bounds["height"])
+                assert plan_bounds is not None and trigger_bounds is not None
+                self.assertEqual(plan_bounds["x"], trigger_bounds["x"])
+                self.assertGreater(trigger_bounds["y"], plan_bounds["y"] + plan_bounds["height"])
+                self.assertEqual(page.locator("[data-slash-trigger]").count(), 0)
+                page.locator("[data-plan-toggle]").click()
+                self.assertEqual(page.locator("[data-plan-mode-input]").input_value(), "true")
                 trigger.focus()
                 page.keyboard.press("Enter")
                 self.assertTrue(history.evaluate("element => element.open"))

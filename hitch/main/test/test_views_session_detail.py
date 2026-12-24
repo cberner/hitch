@@ -33,7 +33,7 @@ from hitch.main.sessions import (
     session_resume,
     session_stage_refresh,
 )
-from hitch.main.sessions.pr_prompts import PR_SLASH_PROMPT
+from hitch.main.sessions.pr_prompts import PR_PUBLISH_PROMPT
 from hitch.main.test.support import (
     _rollout_line,
     _seed_cookies,
@@ -1279,7 +1279,7 @@ class SessionDetailFastPathTests(TestCase):
             [
                 _rollout_line(
                     "event_msg",
-                    {"type": "user_message", "message": PR_SLASH_PROMPT},
+                    {"type": "user_message", "message": PR_PUBLISH_PROMPT},
                 ),
                 _rollout_line(
                     "response_item",
@@ -1412,7 +1412,7 @@ class SessionDetailFastPathTests(TestCase):
             [
                 _rollout_line(
                     "event_msg",
-                    {"type": "user_message", "message": PR_SLASH_PROMPT},
+                    {"type": "user_message", "message": PR_PUBLISH_PROMPT},
                 ),
                 _rollout_line(
                     "response_item",
@@ -1769,7 +1769,7 @@ class SessionDetailFastPathTests(TestCase):
                 *_basic_session_rollout_lines("Previous prompt", "Previous answer"),
                 _rollout_line(
                     "event_msg",
-                    {"type": "user_message", "message": PR_SLASH_PROMPT},
+                    {"type": "user_message", "message": PR_PUBLISH_PROMPT},
                 ),
                 _rollout_line(
                     "response_item",

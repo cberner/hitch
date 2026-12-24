@@ -468,11 +468,8 @@
                 const slashCommand = composer.querySelector("[data-slash-command]");
                 const slashTrigger = composer.querySelector("[data-slash-trigger]");
                 const slashMenu = composer.querySelector("[data-slash-menu]");
-                const slashPlan = composer.querySelector("[data-slash-plan]");
-                const slashPr = composer.querySelector("[data-slash-pr]");
-                const slashPrNow = composer.querySelector("[data-slash-pr-now]");
-                const slashFixPr = composer.querySelector("[data-slash-fix-pr]");
-                const slashQa = composer.querySelector("[data-slash-qa]");
+                const planToggle = composer.querySelector("[data-plan-toggle]");
+                const btw = composer.querySelector("[data-slash-btw]");
                 const imageButton = composer.querySelector("[data-image-button]");
                 const imageInput = composer.querySelector("[data-image-input]");
                 const imageSummary = composer.querySelector("[data-image-summary]");
@@ -488,10 +485,6 @@
                 // Re-measure the keyboard offset at a few delays so the composer
                 // settles correctly as the mobile virtual keyboard animates in.
                 const composerKeyboardSettleDelays = [50, 150, 300, 500];
-                const prPrompt = composer.dataset.prPrompt || "/pr";
-                const prNowCommand = "/pr-now";
-                const fixPrPrompt = composer.dataset.fixPrPrompt || "/fix-pr";
-                const qaPrompt = composer.dataset.qaPrompt || "/qa";
                 let composerKeyboardFrame = 0;
                 let composerKeyboardSettleTimers = [];
                 const hasImages = () => imageInput && (imageInput.files || []).length > 0;
@@ -591,45 +584,8 @@
                         (delay) => window.setTimeout(scheduleComposerKeyboardOffset, delay),
                     );
                 };
-                const parsePlanCommand = () => {
-                    const text = input.value.trim();
-                    const parts = text.split(/\s+/, 2);
-                    if ((parts[0] || "").toLowerCase() !== "/plan") return null;
-                    return text.slice(parts[0].length).trim();
-                };
-                const parsePrCommand = () => {
-                    const text = input.value.trim();
-                    const parts = text.split(/\s+/, 2);
-                    if ((parts[0] || "").toLowerCase() !== "/pr") return null;
-                    return prPrompt;
-                };
-                const parsePrNowCommand = () => {
-                    const text = input.value.trim();
-                    const parts = text.split(/\s+/, 2);
-                    if ((parts[0] || "").toLowerCase() !== prNowCommand) return null;
-                    return prNowCommand;
-                };
-                const parseFixPrCommand = () => {
-                    const text = input.value.trim();
-                    const parts = text.split(/\s+/, 2);
-                    if ((parts[0] || "").toLowerCase() !== fixPrPrompt) return null;
-                    return fixPrPrompt;
-                };
-                const parseQaCommand = () => {
-                    const text = input.value.trim();
-                    const parts = text.split(/\s+/, 2);
-                    if ((parts[0] || "").toLowerCase() !== "/qa") return null;
-                    return qaPrompt;
-                };
                 const syncNextMessageConfig = () => {
-                    const taskCommand = parsePrCommand() !== null
-                        || parsePrNowCommand() !== null
-                        || parseFixPrCommand() !== null
-                        || parseQaCommand() !== null;
-                    const planMode = !taskCommand && (
-                        composer.dataset.planMode === "true"
-                        || parsePlanCommand() !== null
-                    );
+                    const planMode = composer.dataset.planMode === "true";
                     if (nextMessageConfig) {
                         nextMessageConfig.dataset.planMode = planMode ? "true" : "false";
                     }
@@ -647,8 +603,7 @@
                     if (planModeExplicitInput) {
                         planModeExplicitInput.value = explicit ? "true" : "";
                     }
-                    if (slashTrigger) slashTrigger.setAttribute("aria-pressed", enabled ? "true" : "false");
-                    if (slashPlan) slashPlan.setAttribute("aria-checked", enabled ? "true" : "false");
+                    planToggle.setAttribute("aria-pressed", String(enabled));
                     syncNextMessageConfig();
                 };
                 const syncSlashMenuStatusOffset = () => {
@@ -694,58 +649,17 @@
                         }
                     });
                 }
-                if (slashPlan) {
-                    slashPlan.addEventListener("click", () => {
-                        const enabled = composer.dataset.planMode !== "true";
-                        setPlanMode(enabled, true);
-                        if (enabled && input.value.trim() === "/") {
-                            input.value = "";
-                            sync();
-                        }
-                        closeSlashMenu();
-                        input.focus();
-                    });
-                }
-                if (slashPr) {
-                    slashPr.addEventListener("click", () => {
-                        setPlanMode(false, true);
-                        clearImages();
-                        input.value = prPrompt;
+                planToggle.addEventListener("click", () => {
+                    setPlanMode(composer.dataset.planMode !== "true", true);
+                    input.focus();
+                });
+                btw.addEventListener("click", () => {
+                    if (input.value.trim() === "/") {
+                        input.value = "";
                         sync();
-                        closeSlashMenu();
-                        requestSubmit(composer, submit);
-                    });
-                }
-                if (slashPrNow) {
-                    slashPrNow.addEventListener("click", () => {
-                        setPlanMode(false, true);
-                        clearImages();
-                        input.value = prNowCommand;
-                        sync();
-                        closeSlashMenu();
-                        requestSubmit(composer, submit);
-                    });
-                }
-                if (slashFixPr) {
-                    slashFixPr.addEventListener("click", () => {
-                        setPlanMode(false, true);
-                        clearImages();
-                        input.value = fixPrPrompt;
-                        sync();
-                        closeSlashMenu();
-                        requestSubmit(composer, submit);
-                    });
-                }
-                if (slashQa) {
-                    slashQa.addEventListener("click", () => {
-                        setPlanMode(false, true);
-                        clearImages();
-                        input.value = qaPrompt;
-                        sync();
-                        closeSlashMenu();
-                        requestSubmit(composer, submit);
-                    });
-                }
+                    }
+                    closeSlashMenu();
+                });
                 document.addEventListener("click", (event) => {
                     if (!slashCommand || !slashMenu || slashMenu.hidden) return;
                     if (!slashCommand.contains(event.target)) closeSlashMenu();
@@ -763,7 +677,6 @@
                     } else {
                         closeSlashMenu();
                     }
-                    syncNextMessageConfig();
                 });
                 input.addEventListener("keydown", (event) => {
                     if (!isSuperEnter(event)) return;
@@ -789,36 +702,15 @@
                     if (isStopSubmit) {
                         clearImages();
                     } else {
-                        const prCommandPrompt = parsePrCommand();
-                        const prNowCommandPrompt = prCommandPrompt === null ? parsePrNowCommand() : null;
-                        const fixPrCommandPrompt = (
-                            prCommandPrompt === null && prNowCommandPrompt === null
-                        ) ? parseFixPrCommand() : null;
-                        const qaCommandPrompt = (
-                            prCommandPrompt === null
-                            && prNowCommandPrompt === null
-                            && fixPrCommandPrompt === null
-                        ) ? parseQaCommand() : null;
-                        const taskCommandPrompt = prCommandPrompt
-                            || prNowCommandPrompt
-                            || fixPrCommandPrompt
-                            || qaCommandPrompt;
-                        const commandPrompt = taskCommandPrompt === null ? parsePlanCommand() : null;
-                        if (taskCommandPrompt !== null) {
-                            setPlanMode(false, true);
-                            clearImages();
-                            input.value = taskCommandPrompt;
-                            sync();
-                        } else if (commandPrompt !== null) {
-                            setPlanMode(true, true);
-                            input.value = commandPrompt;
-                            if (!commandPrompt && !hasImages()) {
-                                event.preventDefault();
-                                sync();
-                                input.focus();
-                                return;
-                            }
-                            sync();
+                        const command = input.value.trim().match(/^\/btw(?:\s+([\s\S]*))?$/i);
+                        if (command) {
+                            event.preventDefault();
+                            const url = new URL(btw.href);
+                            // Keep the question out of server logs.
+                            if (command[1]) url.hash = new URLSearchParams({ question: command[1] });
+                            saveDraft("");
+                            window.location.assign(url);
+                            return;
                         }
                     }
                     if (!isStopSubmit) saveDraft("");

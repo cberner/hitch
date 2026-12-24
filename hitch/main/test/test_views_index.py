@@ -40,7 +40,7 @@ from hitch.main.sessions import (
     settings_cookies,
     token_usage,
 )
-from hitch.main.sessions.pr_prompts import PR_SLASH_PROMPT
+from hitch.main.sessions.pr_prompts import PR_PUBLISH_PROMPT
 from hitch.main.test.support import (
     _cookie_value,
     _make_project,
@@ -171,7 +171,7 @@ class IndexViewTests(TestCase):
             [
                 _rollout_line(
                     "event_msg",
-                    {"type": "user_message", "message": PR_SLASH_PROMPT},
+                    {"type": "user_message", "message": PR_PUBLISH_PROMPT},
                 ),
                 _rollout_line(
                     "response_item",

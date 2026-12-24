@@ -65,11 +65,6 @@ def _latest_rollout_collaboration_mode(thread: Any) -> str | None:
     return rollout.latest_collaboration_mode(rollout_path)
 
 
-def _fix_pr_url_for_thread(session_id: str) -> str | None:
-    registered_pr = pr_tracking.record_for_thread(session_id)
-    return _registered_pr_url(registered_pr)
-
-
 def _registered_pr_url(record: SessionPullRequest | None) -> str | None:
     handoff = pr_tracking.pr_handoff_for_record(record)
     url = string_value(handoff.get("url"))

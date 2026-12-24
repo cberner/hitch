@@ -235,7 +235,7 @@ class SessionModelTests(TestCase):
                 self.assertTrue(page.get_by_text("Child response", exact=True).is_visible())
                 self.assertEqual(draft.input_value(), "Keep this draft")
                 agent.select_option("")
-                draft.fill("/plan Keep this draft")
+                page.locator("[data-plan-toggle]").click()
                 for setting, value in (("model", "second"), ("reasoning", "medium")):
                     self.assertEqual(
                         page.locator(f"[data-setting='{setting}'] [data-next-message-value]").inner_text(), value,

@@ -4,7 +4,16 @@ Status: Implemented
 
 ## Requirements
 
-- `NS-prompt-history`: A small history icon directly below the `/` menu button opens a
+- `NS-btw`: The only slash command in an existing chat is `/btw`. Selecting
+  it from the slash menu or submitting it with an optional question opens the
+  new-session form without sending a message or steering the main chat. Keep
+  the main chat's project or bare repository selected when available. Prefill
+  the editable prompt with a link to the main chat, instructions for reading
+  its transcript as context, and space for the question. Focus the end of
+  the prompt. Default Auto-PR off. Cancel returns to the main chat.
+- `NS-commands`: The new-session form has no slash commands. Both composers
+  provide a separate Plan toggle. Former slash commands are ordinary text.
+- `NS-prompt-history`: A small history icon directly below the Plan button opens a
   scrollable list of the 20 most recent nonblank initial session prompts saved by Hitch,
   newest first, from the project currently selected in the new-session form.
   Changing the project immediately updates the list. Include archived sessions;

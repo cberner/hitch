@@ -1,7 +1,7 @@
 """Editable Hitch guidance, supplied separately from submitted user messages."""
 
-from hitch.main.sessions.pr_prompts import PR_SLASH_PROMPT
-from hitch.main.sessions.review_prompts import optional_review_prompt
+from hitch.main.sessions.pr_prompts import PR_PUBLISH_PROMPT
+from hitch.main.sessions.review_prompts import REVIEW_PROMPT
 
 DEFAULT_HITCH_EXTRA_INSTRUCTIONS = (
     "Ask concise questions to resolve meaningful ambiguity, learn preferences, "
@@ -23,9 +23,9 @@ DEFAULT_HITCH_EXTRA_INSTRUCTIONS = (
     "automatic review or pull-request workflow.\n\n"
     "When Auto-PR is selected, after completing the user's requested "
     "implementation, continue in the same turn:\n\n"
-    f"{optional_review_prompt(prepare_pull_request=False)}\n\n"
+    f"{REVIEW_PROMPT}\n\n"
     "When Auto-PR is selected, also complete the following:\n\n"
-    f"{PR_SLASH_PROMPT}"
+    f"{PR_PUBLISH_PROMPT}"
 )
 
 
