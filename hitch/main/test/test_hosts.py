@@ -1,0 +1,238 @@
+import json
+import sqlite3
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+from types import SimpleNamespace
+from typing import override
+from unittest.mock import patch
+
+from django.core.exceptions import ImproperlyConfigured
+from django.test import RequestFactory, TestCase, TransactionTestCase, override_settings
+from django.utils import timezone
+
+from hitch.main.management.commands import hitch_daemon
+from hitch.main.models import ApprovalRequest, CodexInstance, Project, SessionMetadata
+from hitch.main.remote_db.base import RemoteConnection, RemoteCursor
+from hitch.main.runtime import app_server_pool, codex_events, daemon_state, host_refresh, reconciliation, routing
+from hitch.main.sessions import session_index, session_stage_refresh, token_usage, turn_startup
+from hitch.main.sessions.session_metadata_display import _session_row_for_metadata
+from hitch.main.test.support import _make_project
+from hitch.main.views import common
+from hitch.main.views import settings as settings_views
+from hitch.settings.hosts import host_tokens
+
+_HOSTS = ["a", "b"]
+_KEY = "x" * 48
+
+
+@override_settings(HITCH_DAEMONS={"b": _KEY})
+class DaemonTests(TransactionTestCase):
+    @override_settings(HITCH_SERVER_URL="https://example.test")
+    def test_daemon_renews_long_polls_immediately_and_throttles_fast_empty_replies(self) -> None:
+        with (
+            patch.object(hitch_daemon, "post", side_effect=[b"", b"", KeyboardInterrupt]),
+            patch.object(hitch_daemon, "time") as clock,
+            self.assertRaises(KeyboardInterrupt),
+        ):
+            clock.monotonic.side_effect = [0, 5, 5, 5.125, 5.25]
+            hitch_daemon.Command().handle()
+        clock.sleep.assert_called_once_with(0.125)
+
+    def test_long_poll_wakes_only_the_latest_poll_for_the_owner(self) -> None:
+        registered = threading.Event()
+
+        def condition(lock: threading.Lock) -> threading.Condition:
+            # Registration and enqueue both hold the queue lock.
+            registered.set()
+            return threading.Condition(lock)
+
+        request = RequestFactory().post(
+            "/_hitch/daemon/poll/", HTTP_X_HITCH_HOST="b", HTTP_AUTHORIZATION=f"Bearer {_KEY}",
+        )
+        with (
+            patch.dict(routing._seen),
+            patch.dict(routing._jobs),
+            patch.object(routing, "Condition", side_effect=condition),
+            ThreadPoolExecutor(max_workers=2) as pool,
+        ):
+            first = pool.submit(routing._poll, "b")
+            self.assertTrue(registered.wait(2))
+            self.assertTrue(routing.online("b"))
+            registered.clear()
+            current = pool.submit(routing.daemon_api, request, "poll")
+            self.assertTrue(registered.wait(2))
+            self.assertEqual(first.result(timeout=2), b"")
+            routing._enqueue(routing.Job("c", b"other"))
+            self.assertEqual(routing._poll("c"), b"other")
+            routing._enqueue(routing.Job("b", b"mine"))
+            self.assertEqual(current.result(timeout=2).content, b"mine")
+            self.assertFalse(routing._waiters)
+            with patch.object(routing, "_POLL_SECONDS", 0):
+                self.assertEqual(routing._poll("b"), b"")
+            self.assertFalse(routing._waiters)
+            routing._seen["b"] -= routing._OFFLINE_SECONDS
+            self.assertFalse(routing.online("b"))
+
+    def test_poll_at_stream_capacity_still_claims_queued_work(self) -> None:
+        with (
+            patch.dict(routing._seen),
+            patch.dict(routing._jobs),
+            patch("hitch.main.runtime.streaming.LONG_REQUEST_SLOTS", threading.BoundedSemaphore(0)),
+            patch.object(routing, "Condition") as condition,
+        ):
+            self.assertEqual(routing._poll("b"), b"")
+            routing._enqueue(routing.Job("b", b"work"))
+            self.assertEqual(routing._poll("b"), b"work")
+            condition.assert_not_called()
+
+    def test_state_auth_and_transactions(self) -> None:
+        def send(operation: str, body: bytes) -> bytes:
+            return self.client.post(
+                f"/_hitch/daemon/{operation}/", body, content_type="application/octet-stream",
+                HTTP_X_HITCH_HOST="b", HTTP_AUTHORIZATION=f"Bearer {_KEY}",
+            ).content
+
+        for operation in ("state", "poll", "reply"):
+            self.assertEqual(self.client.post(f"/_hitch/daemon/{operation}/").status_code, 403)
+        with patch("hitch.main.remote_db.base.post", side_effect=send):
+            conn = RemoteConnection()
+            cursor = RemoteCursor(conn)
+            conn.begin()
+            self.assertEqual(daemon_state._transactions.handle("other", {
+                "op": "commit", "transaction": conn.transaction,
+            }).content, b'{"error": "expired"}')
+            insert = "INSERT INTO main_recentprompt (prompt) VALUES (%s)"
+            cursor.execute(insert, ["rollback"])
+            conn.rollback()
+            conn.begin()
+            cursor.execute(insert, ["commit"])
+            conn.commit()
+            cursor.execute("SELECT prompt FROM main_recentprompt")
+            self.assertEqual(cursor.fetchall(), [["commit"]])
+            with self.assertRaises(sqlite3.OperationalError):
+                cursor.execute("DROP TABLE main_recentprompt")
+            with patch.object(daemon_state, "_transactions", daemon_state.Transactions()):
+                conn.begin()
+                cursor.execute(insert, ["abandoned"])
+                daemon_state._transactions.deadline = 0
+                daemon_state._transactions._expire()
+                with self.assertRaises(sqlite3.OperationalError):
+                    conn.commit()
+                cursor.execute("SELECT prompt FROM main_recentprompt")
+                self.assertEqual(cursor.fetchall(), [["commit"]])
+
+
+@override_settings(HITCH_HOSTS=_HOSTS, HITCH_HOST_ID="a")
+class HostTests(TestCase):
+    @override
+    def setUp(self) -> None:
+        self.project = _make_project()
+        with override_settings(HITCH_HOST_ID="b"):
+            session_index.mark_synced(archived=False, complete=True)
+            self.remote = SessionMetadata.objects.create(
+                thread_id="remote", project=self.project, cwd="/work", codex_path="/same/file",
+                codex_updated_at=timezone.now(), derived_stage="plan", derived_stage_source_mtime_ns=123,
+            )
+            self.worker = CodexInstance.objects.create(
+                thread_id="remote", pid=999999, cwd="/work", events_path="/same/events",
+                status="running", approval_mode="prompt_user", approval_mode_live_editable=True,
+            )
+
+    def test_host_configuration_and_unavailable_owner(self) -> None:
+        raw = json.dumps({"b": _KEY})
+        self.assertEqual(host_tokens(raw, "a", "", ""), {"b": _KEY})
+        for config in ((raw, "", ""), ("", "http://host", _KEY), ("", "https://host", "short")):
+            with self.assertRaises(ImproperlyConfigured):
+                host_tokens(config[0], "b", config[1], config[2])
+        self.assertEqual(self.client.post("/sessions/remote/stop/?host=a").status_code, 503)
+        self.assertEqual(self.client.get("/sessions/new/?host=unknown").status_code, 503)
+        self.assertEqual(self.client.get("/sessions/remote/").status_code, 503)
+        self.assertTrue(self.worker.is_active)
+
+    def test_auto_select_by_active_turns_and_override(self) -> None:
+        factory = RequestFactory()
+        request = factory.get("/sessions/new/")
+        with patch.dict(routing._seen, {"b": time.monotonic()}):
+            self.assertEqual(routing._owner(request), "a")
+            CodexInstance.all_hosts.update(host_id="a", status=CodexInstance.STATUS_STARTING)
+            self.assertEqual(routing._owner(request), "b")
+            self.assertEqual(routing._owner(factory.get(f"/sessions/new/?project={self.project.pk}")), "a")
+            self.assertEqual(routing._owner(factory.get("/sessions/new/?host=a")), "a")
+            self.assertEqual(routing._owner(factory.get("/sessions/remote/?host=a")), "b")
+            routing._seen["b"] -= 11
+            self.assertEqual(routing._owner(request), "a")
+
+    def test_daemon_continues_each_index_source_after_a_capped_refresh(self) -> None:
+        for archived in (False, True):
+            session_index.mark_synced(archived=archived, complete=True)
+        with (
+            patch.object(app_server_pool, "borrow_codex") as borrow,
+            patch.object(session_index, "should_refresh", return_value=True) as stale,
+        ):
+            pages = borrow.return_value.__enter__.return_value.thread_list
+            pages.side_effect = [
+                SimpleNamespace(data=[], next_cursor="active-2"),
+                SimpleNamespace(data=[], next_cursor="archived-2"),
+                SimpleNamespace(data=[SimpleNamespace(id="older")], next_cursor=None),
+                SimpleNamespace(data=[], next_cursor=None),
+            ]
+            host_refresh._refresh_index()
+            stale.return_value = False
+            host_refresh._refresh_index()
+            self.assertEqual([call.kwargs.get("cursor") for call in pages.call_args_list],
+                             [None, None, "active-2", "archived-2"])
+        self.assertEqual(SessionMetadata.objects.get().thread_id, "older")
+        for archived in (False, True):
+            self.assertFalse(session_index.has_pending_pages(archived=archived))
+
+    def test_session_ownership_and_rollout_isolation(self) -> None:
+        self.assertFalse(session_index.is_complete(archived=False))
+        self.assertFalse(CodexInstance.objects.exists())
+        with turn_startup.claim("remote") as startup:
+            self.assertIsNone(startup)
+        session_index._invalidate_absent_source_rows(archived=False, seen_thread_ids=set())
+        reconciliation.reconcile_dead()
+        self.worker.refresh_from_db()
+        self.assertTrue(self.worker.is_active)
+        with (
+            patch.object(reconciliation, "_iter_running_worker_pids", return_value=[(111, self.worker.pk)]),
+            patch.object(reconciliation, "_kill_orphaned_worker") as kill,
+        ):
+            reconciliation.reconcile_orphaned_workers()
+            kill.assert_not_called()
+        self.assertEqual(session_index.indexed_sessions().get(), self.remote)
+        self.assertEqual(token_usage._usage_token_refresh_candidates(common._metadata_rows_for_usage()), [])
+        with patch.object(session_stage_refresh, "_rollout_file_state_from_value") as stat:
+            row = _session_row_for_metadata(self.remote)
+            session_stage_refresh._attach_session_stage_context([row])
+            self.assertTrue(row["stage"]["executing"])
+            CodexInstance.all_hosts.update(status="completed")
+            session_stage_refresh._attach_session_stage_context([row])
+            self.assertEqual(row["stage"]["key"], "plan")
+            host_refresh._publish_snapshots()
+            stat.assert_not_called()
+
+    def test_global_approvals_reach_remote_worker_without_writing_local_file(self) -> None:
+        approval = ApprovalRequest.objects.create(instance=self.worker, method="item/commandExecution/requestApproval")
+        with patch.object(codex_events, "append_event") as append:
+            settings_views._apply_live_global_approval_mode("approve_all")
+            append.assert_not_called()
+        approval.refresh_from_db()
+        self.assertEqual(approval.decision, ApprovalRequest.DECISION_ACCEPT)
+
+    def test_link_project_on_second_host(self) -> None:
+        with (
+            override_settings(HITCH_HOST_ID="b"),
+            patch("hitch.main.repos.discover_repos", return_value=["/work"]),
+            patch.object(settings_views, "_associate_existing_sessions_with_project"),
+        ):
+            self.assertEqual(self.project.repo_path, "")
+            self.assertContains(self.client.get("/projects/new/?host=b"), "Link to Hitch")
+            start = self.client.post("/sessions/new/?host=b", {"project": self.project.pk, "prompt": "start"})
+            self.assertContains(start, "no checkout", status_code=400)
+            data = {"link_project": self.project.pk, "repo_path": "/work"}
+            self.assertEqual(self.client.post("/projects/new/?host=b", data).status_code, 302)
+            self.assertEqual(self.client.post("/projects/new/?host=b", data).status_code, 400)
+            self.assertEqual(Project.objects.get().repo_path, "/work")
+        self.assertEqual(Project.objects.get().repo_path, "/repo")

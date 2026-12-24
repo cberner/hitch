@@ -8,6 +8,7 @@
                     <a class="session-link" href="{% url 'session' session_id=session.id %}">
                         <div class="session-title" data-session-title>{{ session.display_title }}</div>
                         <div class="session-meta">
+                            {% if host_ids %}<span class="meta-item"><span class="meta-label">host</span>{{ session.host_id }}</span>{% endif %}
                             {% if session.stage %}<span class="stage-badge" data-tone="{{ session.stage.tone }}"{% if session.stage.executing %} data-executing="true"{% endif %}>{{ session.stage.label }}</span>{% endif %}
                             <span class="meta-item"><span class="meta-label">cwd</span><code>{{ session.cwd }}</code></span>
                             {% if session.project %}<span class="meta-item"><span class="meta-label">project</span>{{ session.project.name }}</span>{% endif %}

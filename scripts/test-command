@@ -18,6 +18,13 @@ case "${mode}" in
   test)
     python -Wa ./manage.py test --exclude-tag integration --settings hitch.settings.dev
     ;;
+  test-hosts)
+    cp -r hitch manage.py /tmp/
+    mkdir /tmp/remote
+    cp -r hitch manage.py /tmp/remote/
+    cd /tmp
+    PYTHONPATH=/tmp DJANGO_SETTINGS_MODULE=hitch.settings.dev python /workspace/scripts/test-hosts
+    ;;
   test-integration)
     python -Wa ./manage.py test --tag integration --settings hitch.settings.dev
     ;;

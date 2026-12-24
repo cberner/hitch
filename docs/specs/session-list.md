@@ -48,3 +48,7 @@ Status: Implemented
   clear a local archive override when the rollout is already active in Codex.
   They do not attempt to move that rollout. Rejected submissions retain the
   local archive override and leave the active rollout in place.
+- `LIST-hosts` In [multi-host deployments](multiple-hosts.md), combine rows
+  across hosts using the same filters and cursors. Show the owner. For remote
+  sessions use the last stage validated by that owner, subject to live worker,
+  input and PR precedence. Never inspect another host's rollout path locally.

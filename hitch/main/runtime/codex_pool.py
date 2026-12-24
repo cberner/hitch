@@ -1398,6 +1398,8 @@ def app_server_config(
     # binary -- whose app-server command lines are otherwise identical -- is
     # never swept.
     env = {reconciliation._APP_SERVER_DEPLOYMENT_ENV: reconciliation._app_server_deployment_id()}
+    if settings.HITCH_HOSTS:
+        env.update(HITCH_DAEMONS="", HITCH_DAEMON_TOKEN="", HITCH_SERVER_URL="", DJANGO_SECRET_KEY="")
     resolved_home = sqlite_home if sqlite_home is not None else _default_sqlite_home()
     if resolved_home is not None:
         env[_CODEX_SQLITE_HOME_ENV] = os.fspath(resolved_home)

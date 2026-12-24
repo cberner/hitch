@@ -421,7 +421,7 @@ def watch_registered_by_instance(
 def records_by_thread_id(thread_ids: list[str]) -> dict[str, SessionPullRequest]:
     return {
         record.thread_id: record
-        for record in SessionPullRequest.objects.filter(thread_id__in=thread_ids)
+        for record in SessionPullRequest.all_hosts.filter(thread_id__in=thread_ids)
     }
 
 
@@ -587,6 +587,8 @@ def _auto_pull_skip_reason(record: SessionPullRequest, project: Project) -> str:
     cwd = record.cwd.strip()
     if not cwd:
         return "session checkout is unavailable"
+    if not project.repo_path:
+        return "no project checkout on this host"
     if _same_checkout(cwd, project.repo_path):
         return "default checkout is the active session checkout"
     if not same_repo_or_worktree(cwd, project.repo_path, project.git_common_dir):

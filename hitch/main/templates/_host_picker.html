@@ -1,0 +1,25 @@
+{% if host_ids %}
+<label class="page-meta">Execution host
+    <select id="execution-host">
+        {% for host in host_ids %}
+        <option value="{{ host }}"{% if host == current_host %} selected{% elif host in offline_hosts %} disabled{% endif %}>{{ host }}{% if host in offline_hosts %} (offline){% endif %}</option>
+        {% endfor %}
+    </select>
+</label>
+<script>
+    document.getElementById("execution-host").addEventListener("change", function () {
+        const prompt = document.getElementById("new-session-prompt");
+        const files = document.querySelector("[data-new-session-image-input]");
+        if (files?.files.length && !confirm("Changing host clears attached images. Continue?")) {
+            this.value = "{{ current_host|escapejs }}";
+            return;
+        }
+        if (prompt) sessionStorage.setItem("hitch.hostPrompt", prompt.value);
+        const url = new URL(location.href);
+        url.searchParams.set("host", this.value);
+        url.searchParams.delete("cwd");
+        url.searchParams.delete("project");
+        location.assign(url);
+    });
+</script>
+{% endif %}

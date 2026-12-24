@@ -284,3 +284,10 @@ spec covers both surfaces.
 - `USAGE-accept-accessible-expansion`: Chart expansion works by mouse and
   keyboard, uses accurate `aria-expanded` state, and leaves chartless sections
   non-interactive.
+
+## Multiple hosts
+
+- `USAGE-hosts` In [multi-host deployments](multiple-hosts.md), aggregate
+  cached usage across hosts. Each daemon sweeps its own rollouts. Page
+  polling follows the selected host's sweep and indicates partial totals
+  for missing or stale remote counts. Account quota follows the selected host.

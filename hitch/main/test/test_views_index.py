@@ -1841,7 +1841,7 @@ class ProjectViewTests(TestCase):
         )
 
         self.assertEqual(response.status_code, 302)
-        project = Project.objects.get(repo_path="/repo")
+        project = Project.objects.get(checkouts__repo_path="/repo")
         self.assertEqual(project.name, "Hitch")
         self.assertEqual(project.repo_path, "/repo")
         self.assertTrue(project.auto_pull_enabled)

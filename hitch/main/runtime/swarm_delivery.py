@@ -6,7 +6,7 @@ import threading
 from django.db.models import F, Min
 from django.utils import timezone
 
-from hitch.main.models import CodexInstance, SwarmMessage
+from hitch.main.models import CodexInstance, SwarmMessage, current_host
 from hitch.main.runtime import codex_pool, server_lifecycle
 from hitch.main.sessions import turn_startup
 from hitch.main.sessions.execution_settings import PreviousTurnApproval
@@ -30,7 +30,7 @@ def _loop() -> None:
 def deliver_pending() -> None:
     # Preserve order per recipient while retrying busy sessions independently.
     pending = SwarmMessage.objects.filter(
-        delivered_at__isnull=True, recipient__isnull=False, recipient__codex_archived=False,
+        delivered_at__isnull=True, recipient__host_id=current_host(), recipient__codex_archived=False,
         recipient__project_id=F("board__project_id"), sender__project_id=F("board__project_id"),
     )
     queue = pending.values("recipient__thread_id").annotate(oldest=Min("pk"))

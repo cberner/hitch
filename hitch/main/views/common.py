@@ -472,6 +472,7 @@ def _usage_refresh_state(
                 include_active=False in pending, include_archived=True in pending,
             )
     if phase == "tokens":
+        metadata = [row for row in metadata if row.host_id == django_settings.HITCH_HOST_ID]
         finished, failed, in_flight, thread_ids = token_result
         if finished is not None and finished >= since:
             # A joined sweep may predate sessions discovered by indexing.
@@ -1052,6 +1053,11 @@ def _debug_chat_new_session_url(
             shm_path=f"{database_path}-shm",
         )
     }
+    if django_settings.HITCH_SERVER_URL:
+        query_params["prompt"] = (
+            f"Debug and fix the user's issue from session UID {session_id} on host {django_settings.HITCH_HOST_ID}. "
+            f"Daemon directory: {server_cwd}. SQLite is on the central Hitch server.\n\nUser issue: "
+        )
     project = _debug_chat_project(project, projects, repo_set=repo_set)
     return _prefilled_session_url(query_params, project, cwd, repo_set)
 
@@ -1086,6 +1092,8 @@ def _btw_new_session_url(
 def _prefilled_session_url(
     query_params: dict[str, str], project: Project | None, cwd: str | None, repo_set: set[str],
 ) -> str:
+    if django_settings.HITCH_HOSTS:
+        query_params["host"] = django_settings.HITCH_HOST_ID
     if project is not None and project.repo_path in repo_set:
         query_params["project"] = str(project.pk)
     elif cwd and cwd in repo_set:
@@ -1219,7 +1227,8 @@ def _cache_intermediate_detail(
 
 def _metadata_rows_for_usage() -> list[SessionMetadata]:
     return list(
-        SessionMetadata.objects.exclude(codex_updated_at__isnull=True).only(
+        SessionMetadata.all_hosts.exclude(codex_updated_at__isnull=True).only(
+            "host_id",
             "thread_id",
             "codex_path",
             "codex_thread_source",
@@ -1461,7 +1470,7 @@ def _apply_live_approval_mode_to_instances(
         return
     resolved_events: list[_ApprovalResolvedEvent] = []
     with transaction.atomic():
-        CodexInstance.objects.filter(pk__in=instance_ids).update(
+        CodexInstance.all_hosts.filter(pk__in=instance_ids).update(
             approval_mode=approval_mode
         )
         pending_decision = _LIVE_PENDING_APPROVAL_DECISIONS_BY_MODE.get(approval_mode)
@@ -1480,7 +1489,7 @@ def _settle_live_pending_approval_requests(
             decision=ApprovalRequest.DECISION_PENDING,
         )
         .order_by("created_at", "pk")
-        .values("pk", "method", "instance__events_path")
+        .values("pk", "method", "instance__events_path", "instance__host_id")
     )
     decided_at = timezone.now()
     resolved_events: list[_ApprovalResolvedEvent] = []
@@ -1494,6 +1503,9 @@ def _settle_live_pending_approval_requests(
             decided_at=decided_at,
         )
         if not updated:
+            continue
+        # Remote workers append their own approval/resolved event when they consume the decision.
+        if row["instance__host_id"] != django_settings.HITCH_HOST_ID:
             continue
         events_path = row["instance__events_path"]
         method = row["method"]
@@ -1573,7 +1585,7 @@ def _project_for_cwd(cwd: str, projects: list[Project]) -> Project | None:
         (
             project
             for project in projects
-            if same_repo_or_worktree(cwd, project.repo_path, project.git_common_dir)
+            if project.repo_path and same_repo_or_worktree(cwd, project.repo_path, project.git_common_dir)
         ),
         None,
     )

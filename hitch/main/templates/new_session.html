@@ -318,6 +318,7 @@
                 <h1 class="page-title" id="new-session-title">Start a new session</h1>
                 <a class="new-session-close" href="{{ new_session_cancel_url }}" aria-label="Cancel new session" title="Cancel">&times;</a>
             </div>
+            {% if not btw %}{% include "_host_picker.html" %}{% endif %}
             {% if btw %}
             <p class="page-meta">Ask a side question about the <a href="{{ new_session_cancel_url }}">main chat</a>.</p>
             {% else %}
@@ -325,7 +326,7 @@
             {% endif %}
         </div>
         <section class="new-session-panel" aria-labelledby="new-session-title">
-            <form class="new-session-form" method="post" action="{{ new_session_url }}" enctype="multipart/form-data" data-new-session-form>
+            <form class="new-session-form" method="post" action="{{ new_session_url }}{% if host_ids %}?host={{ current_host }}{% endif %}" enctype="multipart/form-data" data-new-session-form>
                 {% csrf_token %}
                 <input type="hidden" name="plan_mode" value="" data-plan-mode-input>
                 <input type="hidden" name="rendered_model" value="{{ current_model }}">
@@ -424,6 +425,13 @@
             const newSessionForm = document.querySelector("[data-new-session-form]");
             const newSessionSubmit = newSessionForm && newSessionForm.querySelector("[data-new-session-submit]");
             const newSessionInput = newSessionForm && newSessionForm.querySelector("textarea[name='prompt']");
+            {% if host_ids and not btw %}
+            const draft = sessionStorage.getItem("hitch.hostPrompt");
+            if (draft !== null) {
+                sessionStorage.removeItem("hitch.hostPrompt");
+                newSessionInput.value = draft;
+            }
+            {% endif %}
             const promptHistory = newSessionForm.querySelector("[data-prompt-history]");
             const recentPrompts = JSON.parse(document.getElementById("recent-prompts-data").textContent);
             promptHistory.addEventListener("click", (event) => {

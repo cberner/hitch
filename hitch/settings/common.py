@@ -14,6 +14,9 @@ from pathlib import Path
 
 # For mypy type checking
 import django_stubs_ext
+from django.core.exceptions import ImproperlyConfigured
+
+from hitch.settings.hosts import host_tokens
 
 django_stubs_ext.monkeypatch()
 
@@ -57,6 +60,7 @@ INSTALLED_APPS = [
 ]
 
 MIDDLEWARE = [
+    "hitch.main.runtime.routing.HostRouter",
     "django.middleware.security.SecurityMiddleware",
     "django.contrib.sessions.middleware.SessionMiddleware",
     "django.middleware.common.CommonMiddleware",
@@ -81,6 +85,7 @@ TEMPLATES = [
                 "django.contrib.messages.context_processors.messages",
                 "django.template.context_processors.csrf",
                 "hitch.main.context_processors.server_revision",
+                "hitch.main.context_processors.host_context",
             ],
         },
     },
@@ -88,6 +93,8 @@ TEMPLATES = [
 
 WSGI_APPLICATION = "hitch.wsgi.application"
 
+
+HITCH_HOST_ID = os.environ.get("HITCH_HOST_ID", "local")
 
 # Database
 # https://docs.djangoproject.com/en/5.2/ref/settings/#databases
@@ -120,6 +127,18 @@ DATABASES = {
         },
     }
 }
+
+
+HITCH_SERVER_URL = os.environ.get("HITCH_SERVER_URL", "").rstrip("/")
+HITCH_DAEMON_TOKEN = os.environ.get("HITCH_DAEMON_TOKEN", "")
+HITCH_DAEMONS = host_tokens(
+    os.environ.get("HITCH_DAEMONS", ""), HITCH_HOST_ID, HITCH_SERVER_URL, HITCH_DAEMON_TOKEN,
+)
+HITCH_HOSTS = [HITCH_HOST_ID, *HITCH_DAEMONS] if HITCH_DAEMONS or HITCH_SERVER_URL else []
+if HITCH_SERVER_URL:
+    if "HITCH_HOST_ID" not in os.environ:
+        raise ImproperlyConfigured("A daemon requires an explicit HITCH_HOST_ID")
+    DATABASES = {"default": {"ENGINE": "hitch.main.remote_db", "NAME": HITCH_SERVER_URL}}
 
 
 # Password validation

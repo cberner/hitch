@@ -4,6 +4,7 @@ from django.conf import settings
 from django.contrib import admin
 from django.urls import path
 
+from hitch.main.runtime.routing import daemon_api
 from hitch.main.sessions import session_approval
 from hitch.main.views import (
     account,
@@ -17,6 +18,7 @@ from hitch.main.views import (
 from hitch.main.views import settings as settings_views
 
 urlpatterns = [
+    path("_hitch/daemon/<slug:operation>/", daemon_api),
     path("assets/<str:asset>", assets.session_asset, name="session_asset"),
     path("", session_list.index, name="index"),
     path("register/", account.register, name="register"),

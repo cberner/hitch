@@ -41,3 +41,10 @@ contact individual sessions. Users can follow these conversations in Swarm.
 Agents in one project can exchange updates and replies. Other projects cannot
 read or modify those conversations. A DM reaches its recipient without the
 user having to send a follow-up or the agent having to poll for messages.
+
+## Multiple hosts
+
+- `SWARM-hosts` Project boards, DM history and discovery span all linked
+  hosts. In a multi-host installation discovery also returns each peer's host.
+  A caller must belong to the invoking daemon. The recipient's daemon alone
+  consumes the queue, including after downtime. See [Multiple hosts](multiple-hosts.md).

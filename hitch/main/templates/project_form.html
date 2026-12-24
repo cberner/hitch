@@ -79,11 +79,20 @@
     <main>
         <section class="project-panel">
             <h1>Create project</h1>
+            {% include "_host_picker.html" %}
             <form method="post">
+                {% if unlinked %}
+                <label>Project
+                    <select name="link_project">
+                        <option value="">Create a new project</option>
+                        {% for project in unlinked %}<option value="{{ project.pk }}">Link to {{ project.name }} (#{{ project.pk }})</option>{% endfor %}
+                    </select>
+                </label>
+                {% endif %}
                 {% csrf_token %}
                 <label>
-                    Name
-                    <input type="text" name="name" maxlength="{{ name_max_len }}" required autocomplete="off">
+                    Name{% if unlinked %} (new projects only){% endif %}
+                    <input type="text" name="name" maxlength="{{ name_max_len }}" {% if not unlinked %}required{% endif %} autocomplete="off">
                 </label>
                 <label>
                     Repository

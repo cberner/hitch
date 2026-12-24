@@ -37,6 +37,9 @@ test-pre:
 test: test-pre
   HITCH_TEST_IMAGE_READY=1 scripts/test-in-podman test
 
+test-hosts: test-pre
+  HITCH_TEST_IMAGE_READY=1 scripts/test-in-podman test-hosts
+
 test-integration: test-pre
   HITCH_TEST_IMAGE_READY=1 scripts/test-in-podman test-integration
 
@@ -145,3 +148,10 @@ install-systemd:
   fi
   echo "Installed ${UNIT_PATH}."
   echo "Start with: systemctl --user start hitch.service"
+
+# One server process owns SQLite, browser routing and the local runtime.
+server:
+  DJANGO_SETTINGS_MODULE=hitch.settings.prod uv run --locked gunicorn --workers 1 --threads 64 --timeout 300 --bind "${HITCH_BIND:-127.0.0.1:8000}" hitch.static_wsgi:application
+
+daemon:
+  uv run --locked python manage.py hitch_daemon --settings hitch.settings.prod

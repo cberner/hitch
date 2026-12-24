@@ -1,0 +1,234 @@
+"""Route owner work through a single server process. Daemons only dial out."""
+
+import json
+import secrets
+import threading
+import time
+from collections.abc import Callable, Iterator
+from dataclasses import dataclass, field
+from queue import Empty, Full, Queue
+from threading import Condition
+from typing import Any
+
+from django.conf import settings
+from django.db.models import Count
+from django.http import HttpRequest, HttpResponse, HttpResponseBase, StreamingHttpResponse
+from django.urls import Resolver404, resolve
+from django.views.decorators.csrf import csrf_exempt
+
+from hitch.main.models import CodexInstance, ProjectCheckout, SessionMetadata, current_host
+from hitch.main.runtime import streaming
+from hitch.main.runtime.daemon_state import state_request
+from hitch.main.runtime.input_images import _INPUT_IMAGE_MAX_REQUEST_BYTES
+from hitch.main.sessions.settings_cookies import _SELECTED_PROJECT_COOKIE, _read_cookie, _valid_selected_project_id
+
+_REQUEST_HEADERS = (
+    "Accept", "Content-Type", "Cookie", "Origin", "Referer", "Last-Event-ID", "If-None-Match",
+    "X-CSRFToken", "X-Hitch-Refresh", "X-Requested-With",
+)
+_seen: dict[str, float] = {}
+_lock = threading.Lock()
+_pending = threading.BoundedSemaphore(8)
+_waiters: dict[str, Condition] = {}
+_OFFLINE_SECONDS = 10
+_POLL_SECONDS = _OFFLINE_SECONDS / 2
+# Keep at least 16 of the shared long-request slots available for browser streams.
+_MAX_WAITERS = 32
+
+
+def online(host: str) -> bool:
+    last_poll = _seen.get(host)
+    return host == current_host() or (last_poll is not None and time.monotonic() - last_poll < _OFFLINE_SECONDS)
+
+
+def _placement(request: HttpRequest) -> str:
+    hosts = [host for host in settings.HITCH_HOSTS if online(host)]
+    project = request.GET.get("project")
+    if project is None and "cwd" not in request.GET:
+        project = _read_cookie(request, _SELECTED_PROJECT_COOKIE)
+    project_id = _valid_selected_project_id(project)
+    if project_id:
+        linked = set(ProjectCheckout.objects.filter(project_id=project_id).values_list("host_id", flat=True))
+        eligible = [host for host in hosts if host in linked]
+        if not eligible and "project" in request.GET:
+            return ""
+        hosts = eligible or hosts
+    loads = dict(CodexInstance.all_hosts.filter(
+        status__in=CodexInstance.ACTIVE_STATUSES,
+    ).values_list("host_id").annotate(total=Count("pk")))
+    return min(hosts, key=lambda host: loads.get(host, 0), default=current_host())
+
+
+def _owner(request: HttpRequest) -> str:
+    try:
+        match = resolve(request.path_info)
+    except Resolver404:
+        return current_host()
+    if match.url_name == "new_session" and "host" not in request.GET:
+        return _placement(request)
+    if match.url_name in {"new_session", "new_project", "profile", "nuke_codex", "usage", "usage_refresh"}:
+        return request.GET.get("host", current_host())
+    thread = match.kwargs.get("session_id")
+    if not thread:
+        return current_host()
+    return (
+        SessionMetadata.all_hosts.filter(thread_id=thread).values_list("host_id", flat=True).first()
+        or CodexInstance.all_hosts.filter(thread_id=thread).order_by("-pk").values_list("host_id", flat=True).first()
+        or current_host()
+    )
+
+
+@dataclass
+class Job:
+    host: str
+    payload: bytes
+    key: str = field(default_factory=secrets.token_urlsafe)
+    replies: Queue[tuple[dict[str, Any], bytes]] = field(default_factory=lambda: Queue(maxsize=8))
+
+    def close(self) -> None:
+        with _lock:
+            _jobs.pop(self.key, None)
+
+    def receive(self) -> tuple[dict[str, Any], bytes]:
+        deadline = time.monotonic() + 300
+        while True:
+            try:
+                return self.replies.get(timeout=1)
+            except Empty:
+                if not online(self.host) or time.monotonic() >= deadline:
+                    raise
+
+    def __iter__(self) -> Iterator[bytes]:
+        try:
+            while True:
+                info, chunk = self.receive()
+                if info["done"]:
+                    return
+                yield chunk
+        except Empty:
+            return
+        finally:
+            self.close()
+
+
+_jobs: dict[str, Job] = {}
+
+
+def _enqueue(job: Job) -> None:
+    with _lock:
+        _jobs[job.key] = job
+        if waiter := _waiters.get(job.host):
+            waiter.notify()
+
+
+def _claim(host: str) -> bytes:
+    for job in _jobs.values():
+        if job.host == host and job.payload:
+            payload, job.payload = job.payload, b""
+            return payload
+    return b""
+
+
+def _poll(host: str) -> bytes:
+    with _lock:
+        _seen[host] = time.monotonic()
+        # A reconnect supersedes a poll whose socket may already be gone.
+        if previous := _waiters.pop(host, None):
+            previous.notify()
+        if payload := _claim(host):
+            return payload
+        if len(_waiters) >= _MAX_WAITERS or not streaming.LONG_REQUEST_SLOTS.acquire(blocking=False):
+            return b""
+        waiter = _waiters[host] = Condition(_lock)
+        try:
+            # Release the queue lock while waiting, atomically with registration.
+            waiter.wait(timeout=_POLL_SECONDS)
+            return _claim(host) if _waiters.get(host) is waiter else b""
+        finally:
+            if _waiters.get(host) is waiter:
+                del _waiters[host]
+            streaming.LONG_REQUEST_SLOTS.release()
+
+
+@csrf_exempt
+def daemon_api(request: HttpRequest, operation: str) -> HttpResponse:
+    host = request.headers.get("X-Hitch-Host", "")
+    token = settings.HITCH_DAEMONS.get(host)
+    authorization = request.headers.get("Authorization", "").encode()
+    if request.method != "POST" or not token or not secrets.compare_digest(authorization, f"Bearer {token}".encode()):
+        return HttpResponse(status=403)
+    if operation == "poll":
+        return HttpResponse(_poll(host), content_type="application/octet-stream")
+    if operation == "state":
+        return state_request(host, request.read())
+    if operation == "reply":
+        header, _, chunk = request.read().partition(b"\n")
+        try:
+            info = json.loads(header)
+        except ValueError:
+            return HttpResponse(status=400)
+        if not isinstance(info, dict) or not isinstance(info.get("id"), str) or not isinstance(info.get("done"), bool):
+            return HttpResponse(status=400)
+        with _lock:
+            target = _jobs.get(info["id"])
+            if not target or target.host != host or target.payload:
+                return HttpResponse(status=410)
+        try:
+            target.replies.put((info, chunk), timeout=5)
+        except Full:
+            return HttpResponse(status=503)
+        return HttpResponse()
+    return HttpResponse(status=404)
+
+
+class HostRouter:
+    def __init__(self, get_response: Callable[[HttpRequest], HttpResponseBase]):
+        self.get_response = get_response
+
+    def __call__(self, request: HttpRequest) -> HttpResponseBase:
+        if settings.HITCH_SERVER_URL or not settings.HITCH_HOSTS or request.path_info.startswith("/_hitch/daemon/"):
+            return self.get_response(request)
+        owner = _owner(request)
+        if owner == current_host():
+            return self.get_response(request)
+        if owner not in settings.HITCH_HOSTS or not online(owner):
+            return HttpResponse("Hitch host unavailable", status=503)
+        if not _pending.acquire(blocking=False):
+            return HttpResponse("Hitch busy", status=503)
+        try:
+            return _forward(request, owner)
+        finally:
+            _pending.release()
+
+
+def _forward(request: HttpRequest, owner: str) -> HttpResponseBase:
+    headers = {key: request.headers[key] for key in _REQUEST_HEADERS if key in request.headers}
+    headers["Host"] = request.get_host()
+    body = request.read(_INPUT_IMAGE_MAX_REQUEST_BYTES + 1)
+    if len(body) > _INPUT_IMAGE_MAX_REQUEST_BYTES:
+        return HttpResponse("Request too large", status=413)
+    job = Job(owner, b"")
+    header = json.dumps({
+        "id": job.key, "headers": headers, "path": request.get_full_path(), "method": request.method,
+        "scheme": request.scheme, "hosts": settings.HITCH_HOSTS,
+        "offline": [host for host in settings.HITCH_HOSTS if not online(host)],
+    })
+    job.payload = header.encode() + b"\n" + body
+    _enqueue(job)
+    try:
+        info, chunk = job.receive()
+    except Empty:
+        job.close()
+        return HttpResponse("Hitch host timed out", status=503)
+    response: HttpResponseBase
+    if info["done"]:
+        job.close()
+        response = HttpResponse(chunk, status=info["status"])
+    else:
+        response = StreamingHttpResponse(job, status=info["status"])
+        response.streaming_content = streaming.capacity_limited_stream(iter(job))
+    for key, value in info["headers"]:
+        response[key] = value
+    for cookie in info["cookies"]:
+        response.cookies.load(cookie)
+    return response

@@ -56,6 +56,8 @@ def background_work_enabled(
 def is_single_serving_process(*, include_wsgi_server_commands: bool = False) -> bool:
     argv = sys.argv
     args = argv[1:]
+    if args and args[0] == "hitch_daemon":
+        return bool(settings.HITCH_SERVER_URL)
     if args and args[0] == "runserver":
         return os.environ.get("RUN_MAIN") == "true" or "--noreload" in args
     if include_wsgi_server_commands and argv:

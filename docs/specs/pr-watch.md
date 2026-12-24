@@ -256,3 +256,10 @@ explicitly unwatched.
   later feedback is delivered without another manual watch call. Repeated
   evidence does not launch duplicate turns. Terminal observation and explicit
   unwatch stop polling, including across process restarts.
+
+## Multiple hosts
+
+- `PRWATCH-hosts` In [multi-host deployments](multiple-hosts.md), share the
+  persistent polling budget per PR and publish observations to the other
+  daemons. The session owner checks the registration, delivers follow-ups
+  and performs any eligible Auto-pull on its local project checkout.

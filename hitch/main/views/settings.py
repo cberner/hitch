@@ -5,6 +5,8 @@ import re
 from collections.abc import Iterable
 from typing import Any
 
+from django.conf import settings as django_settings
+from django.db import IntegrityError
 from django.http import (
     HttpRequest,
     HttpResponse,
@@ -21,6 +23,7 @@ from hitch.main.models import (
     CodexInstance,
     GlobalSettings,
     Project,
+    ProjectCheckout,
     SessionMetadata,
 )
 from hitch.main.repos import same_repo_or_worktree
@@ -74,11 +77,11 @@ def _fresh_models_data(*, enable_memories: bool) -> list[Any]:
     )
 
 def _apply_live_global_approval_mode(effective_approval_mode: str) -> None:
-    explicit_override_thread_ids = SessionMetadata.objects.filter(
+    explicit_override_thread_ids = SessionMetadata.all_hosts.filter(
         approval_mode__in=_VALID_APPROVAL_MODES
     ).values("thread_id")
     common._apply_live_approval_mode_to_instances(
-        CodexInstance.objects.filter(
+        CodexInstance.all_hosts.filter(
             status__in=CodexInstance.ACTIVE_STATUSES,
         ).exclude(thread_id__in=explicit_override_thread_ids),
         effective_approval_mode,
@@ -138,6 +141,8 @@ def _matching_project_exists(
 ) -> bool:
     candidates = projects if projects is not None else Project.objects.all()
     for project in candidates:
+        if not project.repo_path:
+            continue
         if project.repo_path == repo_path:
             return True
         if repo_common_dir and project.git_common_dir == repo_common_dir:
@@ -420,6 +425,9 @@ def new_project(request: HttpRequest) -> HttpResponse:
             "project_form.html",
             {
                 "repos": repos,
+                "unlinked": (
+                    [p for p in Project.objects.all() if not p.local_checkout] if django_settings.HITCH_HOSTS else []
+                ),
                 "name_max_len": common._PROJECT_NAME_MAX_LEN,
                 "index_url": reverse("index"),
             },
@@ -427,7 +435,10 @@ def new_project(request: HttpRequest) -> HttpResponse:
 
     name = request.POST.get("name", "").strip()
     repo_path = request.POST.get("repo_path", "").strip()
-    if not name:
+    link = request.POST.get("link_project", "")
+    if name and link:
+        return HttpResponseBadRequest("Choose an existing project or enter a new name")
+    if not name and not link:
         return HttpResponseBadRequest("project name is required")
     if len(name) > common._PROJECT_NAME_MAX_LEN:
         return HttpResponseBadRequest("project name is too long")
@@ -439,11 +450,17 @@ def new_project(request: HttpRequest) -> HttpResponse:
     if _matching_project_exists(repo_path, repo_common_dir):
         return HttpResponseBadRequest("project already exists for repository")
 
-    project = Project.objects.create(
-        name=name,
-        repo_path=repo_path,
-        git_common_dir=repo_common_dir,
-    )
+    try:
+        if link:
+            project, error = common._posted_project(link)
+            if not django_settings.HITCH_HOSTS or error or project is None or project.repo_path:
+                return HttpResponseBadRequest("Choose an unlinked project")
+            ProjectCheckout.objects.create(project=project, repo_path=repo_path, git_common_dir=repo_common_dir)
+            project.refresh_from_db()
+        else:
+            project = Project.create_with_checkout(name=name, repo_path=repo_path, git_common_dir=repo_common_dir)
+    except IntegrityError:
+        return HttpResponseBadRequest("Project or repository already linked on this host")
     _associate_existing_sessions_with_project(project, request)
 
     stored = _stored_settings(request)

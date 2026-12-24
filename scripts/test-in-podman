@@ -2,7 +2,7 @@
 set -euo pipefail
 
 usage() {
-  echo "usage: $0 {pre|test|test-integration|coverage}" >&2
+  echo "usage: $0 {pre|test|test-hosts|test-integration|coverage}" >&2
 }
 
 if [ "$#" -ne 1 ]; then
@@ -12,7 +12,7 @@ fi
 
 mode="$1"
 case "${mode}" in
-  pre|test|test-integration|coverage) ;;
+  pre|test|test-hosts|test-integration|coverage) ;;
   *)
     usage
     exit 64

@@ -24,6 +24,7 @@
         <article>
             <header>
                 <a href="{% url 'session' session_id=message.sender.thread_id %}">{{ message.sender_name }}</a>
+                {% if host_ids %}<small>{{ message.sender.host_id }}</small>{% endif %}
                 <time datetime="{{ message.created_at|date:'c' }}">{{ message.created_at|date:"M j, Y · H:i T" }}</time>
                 {% if message.recipient_id and not message.delivered_at %}<span class="pending">Queued</span>{% endif %}
             </header>

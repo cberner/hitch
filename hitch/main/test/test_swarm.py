@@ -17,8 +17,8 @@ from hitch.main.test.support import _seed_cookies
 class SwarmTests(TestCase):
     @override
     def setUp(self) -> None:
-        self.project = Project.objects.create(name="Main", repo_path="/repo")
-        self.other = Project.objects.create(name="Other", repo_path="/other")
+        self.project = Project.create_with_checkout(name="Main", repo_path="/repo")
+        self.other = Project.create_with_checkout(name="Other", repo_path="/other")
         for name in ("alpha", "beta", "gamma", "outside"):
             project = self.other if name == "outside" else self.project
             SessionMetadata.objects.create(
@@ -93,6 +93,29 @@ class SwarmTests(TestCase):
         self.call("gamma", "dm", "read", session_id="alpha", ok=False)
         self.assertEqual(self.call("alpha", "message_board", "list")["boards"], [])
         self.call("gamma", "message_board", "read", board_id=first["board_id"], ok=False)
+
+    def test_cross_host_swarm_uses_recipient_daemon(self) -> None:
+        SessionMetadata.objects.filter(thread_id="beta").update(host_id="other")
+        CodexInstance.objects.filter(thread_id="beta").update(host_id="other", status="running")
+        board = self.call("alpha", "message_board", "create", name="Release")
+        self.call("beta", "dm", "list", ok=False)
+        self.assertIn({"name": "Beta", "session_id": "beta"}, self.call("alpha", "dm", "sessions")["sessions"])
+        dm = self.call("alpha", "dm", "send", session_id="beta", message="ready")
+        with patch.object(codex_pool, "steer_instance", return_value=True) as steer:
+            swarm_delivery.deliver_pending()
+            steer.assert_not_called()
+            self.assertIsNone(SwarmMessage.objects.get().delivered_at)
+            with override_settings(HITCH_HOST_ID="other"):
+                self.assertEqual(self.call("beta", "message_board", "list")["boards"], [board])
+                self.assertEqual(self.call("beta", "dm", "read", session_id="alpha")["board_id"], dm["board_id"])
+                swarm_delivery.deliver_pending()
+                swarm_delivery.deliver_pending()
+                steer.assert_called_once()
+                self.assertEqual(steer.call_args.kwargs["expected_thread_id"], "beta")
+                reply = self.call("beta", "dm", "send", session_id="alpha", message="ack")
+                self.assertEqual(reply["board_id"], dm["board_id"])
+        self.assertEqual(SwarmMessage.objects.filter(delivered_at=None).get().recipient_id,
+                         SessionMetadata.objects.get(thread_id="alpha").pk)
 
     def test_steer_retries_then_delivers_once_in_order(self) -> None:
         for body in ("one", "two"):

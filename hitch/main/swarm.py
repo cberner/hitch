@@ -2,10 +2,11 @@
 
 from typing import Any
 
+from django.conf import settings
 from django.db import transaction
 from django.db.models import Exists, OuterRef, Q, QuerySet
 
-from hitch.main.models import CodexInstance, SessionMetadata, SwarmBoard, SwarmMessage
+from hitch.main.models import CodexInstance, SessionMetadata, SwarmBoard, SwarmMessage, current_host
 
 
 class SwarmError(ValueError):
@@ -18,14 +19,14 @@ def _name(session: SessionMetadata) -> str:
 
 
 def _sessions() -> QuerySet[SessionMetadata]:
-    return SessionMetadata.objects.filter(
+    return SessionMetadata.all_hosts.filter(
         Q(promoted=True) | ~Q(codex_thread_source="subagent"),
         project__isnull=False, codex_archived=False,
     )
 
 
 def _caller(thread_id: str) -> SessionMetadata:
-    session = _sessions().filter(thread_id=thread_id).first()
+    session = _sessions().filter(thread_id=thread_id, host_id=current_host()).first()
     if not session:
         raise SwarmError("Swarm requires an unarchived session assigned to a project.")
     return session
@@ -109,7 +110,7 @@ def dm(thread_id: str, args: dict[str, Any]) -> dict[str, Any]:
     caller = _caller(thread_id)
     assert caller.project_id is not None
     peers = _sessions().filter(project_id=caller.project_id).exclude(pk=caller.pk).filter(
-        Exists(CodexInstance.objects.filter(thread_id=OuterRef("thread_id")))
+        Exists(CodexInstance.all_hosts.filter(thread_id=OuterRef("thread_id"), host_id=OuterRef("host_id")))
     )
     conversations = SwarmBoard.objects.filter(
         Q(first=caller) | Q(second=caller), project_id=caller.project_id,
@@ -117,7 +118,8 @@ def dm(thread_id: str, args: dict[str, Any]) -> dict[str, Any]:
     action = args.get("action")
     if action == "sessions":
         return {"sessions": [
-            {"session_id": peer.thread_id, "name": _name(peer)}
+            {"session_id": peer.thread_id, "name": _name(peer),
+             **({"host": peer.host_id} if settings.HITCH_HOSTS else {})}
             for peer in peers.order_by("-codex_updated_at", "-pk")
         ]}
     if action == "list":

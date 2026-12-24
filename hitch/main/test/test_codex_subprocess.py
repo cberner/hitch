@@ -2698,7 +2698,7 @@ class ReconcileOrphanedWorkersTests(TestCase):
         mock_iter.return_value = [(5010, done.pk)]
 
         with patch.object(
-            CodexInstance.objects,
+            CodexInstance.all_hosts,
             "filter",
             side_effect=Exception("db down"),
         ):
@@ -6838,7 +6838,7 @@ class StreamForInstanceTests(TestCase):
     frame. Pairs with ``streaming.stream_for_instance`` / ``empty_stream``.
     """
 
-    @patch("hitch.main.runtime.streaming._ACTIVE_STREAM_SLOTS")
+    @patch("hitch.main.runtime.streaming.LONG_REQUEST_SLOTS")
     def test_active_stream_capacity_reconnects_without_consuming_source(
         self, slots: MagicMock
     ) -> None:
@@ -6851,7 +6851,7 @@ class StreamForInstanceTests(TestCase):
         source.__next__.assert_not_called()
         slots.release.assert_not_called()
 
-    @patch("hitch.main.runtime.streaming._ACTIVE_STREAM_SLOTS")
+    @patch("hitch.main.runtime.streaming.LONG_REQUEST_SLOTS")
     def test_active_stream_capacity_releases_slot(self, slots: MagicMock) -> None:
         slots.acquire.return_value = True
 
