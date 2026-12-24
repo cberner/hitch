@@ -31,3 +31,49 @@ class SessionAssetTests(SimpleTestCase):
                 self.assertEqual(self.client.head(url).status_code, 200)
                 self.assertEqual(self.client.post(url).status_code, 405)
         self.assertEqual(self.client.get(reverse("session_asset", args=["unknown.js"])).status_code, 404)
+
+    def test_jump_to_latest_during_earlier_page_load(self) -> None:
+        from playwright.sync_api import Error as PlaywrightError
+        from playwright.sync_api import sync_playwright
+
+        script = self.client.get(reverse("session_asset", args=["session.js"])).content.decode()
+        with sync_playwright() as playwright:
+            try:
+                browser = playwright.chromium.launch(headless=True)
+            except PlaywrightError as exc:
+                self.skipTest(f"playwright browser unavailable: {exc}")
+            try:
+                page = browser.new_page()
+                page.set_default_timeout(3000)
+                page.set_content("""
+                    <!doctype html>
+                    <script>
+                        window.hitch = {};
+                        window.EventSource = class { addEventListener() {} };
+                        window.fetch = () => new Promise(resolve => {
+                            window.finishHistory = () => resolve({ok: true, text: () =>
+                                '<div data-history-page><p style="height: 500px">Older</p></div>'});
+                        });
+                    </script>
+                    <main data-session-main data-stream-url="/events">
+                        <span data-live-status></span>
+                        <button data-history-loader data-next-url="/earlier">Earlier</button>
+                        <div style="height: 3000px">Recent</div>
+                        <div data-live-root></div>
+                    </main>
+                    <button style="position: fixed; bottom: 10px" data-jump-latest hidden>Latest</button>
+                """)
+                page.add_script_tag(content=script)
+                bottom = "window.scrollY + window.innerHeight >= document.scrollingElement.scrollHeight - 1"
+                page.wait_for_function(bottom)
+                # Let the initial scroll event reach the follow-latest handler.
+                page.evaluate("() => new Promise(requestAnimationFrame)")
+                page.evaluate("window.scrollTo(0, 0)")
+                page.wait_for_function("!!window.finishHistory")
+                page.get_by_text("Latest").click()
+                page.evaluate("window.finishHistory()")
+                page.get_by_text("Older").wait_for()
+                page.wait_for_function(bottom)
+                self.assertTrue(page.locator("[data-jump-latest]").is_hidden())
+            finally:
+                browser.close()

@@ -1042,8 +1042,6 @@
                     if (historyLoading || !historyLoader.dataset.nextUrl) return;
                     historyLoading = true;
                     historyLoader.disabled = true;
-                    const oldHeight = scrollRoot.scrollHeight;
-                    const oldY = window.scrollY;
                     try {
                         const response = await fetch(historyLoader.dataset.nextUrl, {
                             headers: { "X-Requested-With": "XMLHttpRequest" },
@@ -1058,11 +1056,15 @@
                         const nextUrl = page.dataset.nextUrl || "";
                         const entries = document.createDocumentFragment();
                         while (page.firstChild) entries.appendChild(page.firstChild);
+                        // The reader may have moved or jumped to latest during the fetch.
+                        const oldHeight = scrollRoot.scrollHeight;
+                        const oldY = window.scrollY;
                         historyLoader.after(entries);
                         historyLoader.dataset.nextUrl = nextUrl;
                         if (nextUrl) historyLoader.disabled = false;
                         else historyLoader.remove();
-                        window.scrollTo(0, oldY + scrollRoot.scrollHeight - oldHeight);
+                        if (liveRoot && followLatest) scrollToLatest(false);
+                        else window.scrollTo(0, oldY + scrollRoot.scrollHeight - oldHeight);
                         if (
                             nextUrl
                             && scrollRoot.scrollHeight === oldHeight

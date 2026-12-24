@@ -86,6 +86,12 @@ class SessionDetailFastPathTests(TestCase):
         for i in range(4):
             append("item/completed", item={"type": "agentMessage", "id": str(i), "text": f"Reply {i}"})
         append("input/resolved", id=1, response={"answers": {"choice": "Done"}})
+        # A tool-only tail can fill whole rollout pages and push the shared
+        # completion far behind the end of the much larger worker log.
+        with path.open("a") as f:
+            for _ in range(4):
+                f.write("\n" + _rollout_line("response_item", {"type": "function_call_output", "output": "tool"}))
+        append("item/commandExecution/outputDelta", delta="x" * (2 * 1024 * 1024))
         page = self.client.get(url)
         self.assertContains(page, "Reply 3")
         self.assertNotContains(page, "Reply 0")
@@ -2245,6 +2251,20 @@ class SessionStreamViewTests(TestCase):
         }
         defaults.update(kwargs)
         return CodexInstance.objects.create(**defaults)
+
+    def test_preview_boundary_requires_a_complete_matching_event_in_the_search_window(self) -> None:
+        def completion(item_id: str) -> bytes:
+            item = {"type": "agentMessage", "id": item_id}
+            return json.dumps({"method": "item/completed", "payload": {"item": item}}).encode()
+
+        log = _make_rollout(self, [])
+        active = self._make(events_path=str(log))
+        entries = [{"history_item_id": "first"}, {"history_item_id": "last"}]
+        first = completion("first") + b"\n"
+        log.write_bytes(first + completion("unknown") + b"\n" + completion("last"))
+        self.assertEqual(streaming.preview_boundary(active, entries), (0, len(first)))
+        with patch.object(streaming, "_PREVIEW_SEARCH_BYTES", log.stat().st_size - 1):
+            self.assertIsNone(streaming.preview_boundary(active, entries))
 
     def _stream_url(
         self,
