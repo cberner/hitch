@@ -56,10 +56,9 @@ _MAX_STREAM_SECONDS = 60 * 30
 # reconnect event without treating the intentional recycle as transport loss.
 _IDLE_RECONNECT_MILLISECONDS = 5000
 
-# The installed service has 64 request threads. Bound long-lived worker streams
-# below that so ordinary pages retain capacity even when many active sessions
-# are open. Idle streams do not consume these slots.
-_ACTIVE_STREAM_SLOTS = threading.BoundedSemaphore(48)
+# Long polls and active streams share a budget so 16 of the installed
+# server's 64 threads remain available for pages, state calls and replies.
+LONG_REQUEST_SLOTS = threading.BoundedSemaphore(48)
 
 _COMPACTABLE_TEXT_DELTA_METHODS = frozenset(
     {
@@ -216,14 +215,14 @@ def stream_for_instance(
 
 def capacity_limited_stream(stream: Iterator[bytes]) -> Iterator[bytes]:
     """Yield an active stream while preserving capacity for ordinary requests."""
-    if not _ACTIVE_STREAM_SLOTS.acquire(blocking=False):
+    if not LONG_REQUEST_SLOTS.acquire(blocking=False):
         yield f"retry: {_IDLE_RECONNECT_MILLISECONDS}\n\n".encode()
         yield _reconnect_frame()
         return
     try:
         yield from stream
     finally:
-        _ACTIVE_STREAM_SLOTS.release()
+        LONG_REQUEST_SLOTS.release()
 
 
 def idle_stream() -> Iterator[bytes]:

@@ -12,6 +12,7 @@ from hitch.main.models import (
     ApprovalRequest,
     CodexInstance,
     UserInputRequest,
+    current_host,
 )
 from hitch.main.runtime.rollout_state import (
     _rollout_file_state_from_value,
@@ -29,11 +30,17 @@ def _attach_session_stage_context(sessions: list[dict[str, Any]]) -> None:
     registered_prs_by_thread_id = pr_tracking.records_by_thread_id(thread_ids)
     active_instances_by_thread_id = _active_instances_by_thread_id(thread_ids)
     waiting_thread_ids = _thread_ids_awaiting_input(thread_ids)
+    host = current_host()
     for session in sessions:
         session_id = session.get("id")
         if not isinstance(session_id, str):
             continue
-        rollout_state = _rollout_file_state_from_value(session.get("codex_path"))
+        local = session.get("host_id", host) == host
+        rollout_state = _rollout_file_state_from_value(session.get("codex_path")) if local else None
+        # Only the owner can validate and publish a rollout snapshot.
+        mtime = rollout_state.mtime_ns if rollout_state is not None else None
+        if not local:
+            mtime = session.get("stage_cache_mtime_ns")
         stored_pr = registered_prs_by_thread_id.get(session_id)
         active_instance = active_instances_by_thread_id.get(session_id)
         pr = stage_resolution.pr_display_state(stored_pr, active_instance)
@@ -48,14 +55,14 @@ def _attach_session_stage_context(sessions: list[dict[str, Any]]) -> None:
             cache=stage_resolution.StageCache(
                 string_value(session.get("stage_cache_key")), session.get("stage_cache_mtime_ns", 0),
             ),
-            source_mtime_ns=rollout_state.mtime_ns if rollout_state is not None else None,
+            source_mtime_ns=mtime,
         )
         stage = resolution.stage
         session["stage"] = _session_list_stage_context(
             stage, pr_snapshot=pr.snapshot,
             executing=stage == session_stage.IMPLEMENTATION and active_instance is not None,
         )
-        if resolution.should_persist:
+        if local and resolution.should_persist:
             pr_stage._update_cached_stage_best_effort(
                 session_id, stage, rollout_state.mtime_ns if rollout_state is not None else 0,
             )
@@ -124,7 +131,7 @@ def _active_instances_by_thread_id(
     if not ids:
         return {}
     active_instances = (
-        CodexInstance.objects.filter(
+        CodexInstance.all_hosts.filter(
             thread_id__in=ids,
             status__in=CodexInstance.ACTIVE_STATUSES,
         )

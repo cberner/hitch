@@ -170,6 +170,7 @@
             <h2 id="profile-title">{{ profile_name }}</h2>
             <p class="profile-meta">{{ profile_status }}</p>
         </section>
+        {% include "_host_picker.html" %}
         {% include "_usage_sections.html" %}
         {% if user.is_authenticated %}
         <div class="profile-footer">
@@ -184,7 +185,7 @@
                     Killed {{ nuked_count }} Codex app server{{ nuked_count|pluralize }}.
                 </p>
                 {% endif %}
-                <form class="danger-zone-form" method="post" action="{{ nuke_codex_url }}"
+                <form class="danger-zone-form" method="post" action="{{ nuke_codex_url }}{% if host_ids %}?host={{ current_host }}{% endif %}"
                       data-confirm="Force-kill all Codex app servers Hitch started?">
                     {% csrf_token %}
                     <button class="button danger" type="submit">Nuke Codex instances</button>

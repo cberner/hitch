@@ -71,13 +71,14 @@ def is_complete(*, archived: bool) -> bool:
     )
 
 
+def _pending_cursor(*, archived: bool) -> str | None:
+    return SessionIndexSyncState.objects.filter(source=_source_name(archived=archived)).values_list(
+        "next_cursor", flat=True
+    ).first()
+
+
 def has_pending_pages(*, archived: bool) -> bool:
-    source = _source_name(archived=archived)
-    return bool(
-        SessionIndexSyncState.objects.filter(source=source).values_list(
-            "next_cursor", flat=True
-        ).first()
-    )
+    return bool(_pending_cursor(archived=archived))
 
 
 def refresh_from_codex(
@@ -100,6 +101,9 @@ def refresh_from_codex(
     if include_archived:
         sources.append(True)
     for archived in sources:
+        # Only bounded state-DB refreshes continue a previous window. Full
+        # scans must see every page before invalidating absent rows.
+        start_cursor = _pending_cursor(archived=archived) if use_state_db_only and max_pages is not None else None
         try:
             source_result = _refresh_source(
                 codex,
@@ -107,6 +111,7 @@ def refresh_from_codex(
                 archived=archived,
                 use_state_db_only=use_state_db_only,
                 max_pages=max_pages,
+                start_cursor=start_cursor,
             )
             synced += source_result.synced
             mark_synced(
@@ -124,6 +129,10 @@ def refresh_from_codex(
             else:
                 active_next_cursor = source_result.next_cursor
         except CodexError:
+            if start_cursor:
+                SessionIndexSyncState.objects.filter(
+                    source=_source_name(archived=archived), next_cursor=start_cursor,
+                ).update(next_cursor="")
             failed = True
             logger.warning("failed to refresh %s session index", "archived" if archived else "active")
     return RefreshResult(
@@ -326,7 +335,7 @@ def record_turn_activity(thread_id: str, *, updated_at: datetime | None = None) 
 
 def indexed_sessions() -> QuerySet[SessionMetadata]:
     return (
-        SessionMetadata.objects.exclude(codex_updated_at__isnull=True)
+        SessionMetadata.all_hosts.exclude(codex_updated_at__isnull=True)
         .select_related("project")
         .order_by("-codex_updated_at", "-pk")
     )
@@ -555,7 +564,7 @@ def _project_for_cwd(cwd: str, projects: Iterable[Project]) -> Project | None:
         (
             project
             for project in projects
-            if same_repo_or_worktree(cwd, project.repo_path, project.git_common_dir)
+            if project.repo_path and same_repo_or_worktree(cwd, project.repo_path, project.git_common_dir)
         ),
         None,
     )

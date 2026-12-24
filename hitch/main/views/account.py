@@ -1,6 +1,7 @@
 """Auth, profile, and admin endpoints."""
 from typing import Any
 
+from django.conf import settings as django_settings
 from django.contrib.auth import login as auth_login
 from django.contrib.auth import logout as auth_logout
 from django.contrib.auth.forms import AuthenticationForm, UserCreationForm
@@ -160,7 +161,8 @@ def nuke_codex(request: HttpRequest) -> HttpResponse:
     if _authenticated_user(request) is None:
         return HttpResponseForbidden("authentication required")
     killed = reconciliation.nuke_codex_app_servers()
-    return redirect(f"{reverse('profile')}?nuked={killed}")
+    host = f"&host={django_settings.HITCH_HOST_ID}" if django_settings.HITCH_HOSTS else ""
+    return redirect(f"{reverse('profile')}?nuked={killed}{host}")
 
 def _import_cookie_settings_to_user(request: HttpRequest, user: Any) -> UserSettings:
     settings, created = UserSettings.objects.get_or_create(user=user)

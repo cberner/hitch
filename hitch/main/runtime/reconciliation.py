@@ -148,10 +148,10 @@ def reconcile_orphaned_workers() -> int:
     instance_ids = {instance_id for _, instance_id in running}
     try:
         rows = {
-            pk: (status, ended_at)
-            for pk, status, ended_at in CodexInstance.objects.filter(
+            pk: (host_id, status, ended_at)
+            for pk, host_id, status, ended_at in CodexInstance.all_hosts.filter(
                 pk__in=instance_ids
-            ).values_list("pk", "status", "ended_at")
+            ).values_list("pk", "host_id", "status", "ended_at")
         }
     except Exception:
         # Never kill on incomplete information: if the DB read fails (e.g. it is
@@ -163,8 +163,8 @@ def reconcile_orphaned_workers() -> int:
     for pid, instance_id in running:
         row = rows.get(instance_id)
         if row is not None:
-            status, ended_at = row
-            if status in CodexInstance.ACTIVE_STATUSES:
+            host_id, status, ended_at = row
+            if host_id != settings.HITCH_HOST_ID or status in CodexInstance.ACTIVE_STATUSES:
                 continue
             # Terminal: spare it only while it may still be running its
             # post-terminal hooks. Within the grace window it is finishing them;
@@ -564,7 +564,7 @@ def reconcile_dead_if_due() -> int:
     if getattr(settings, "TESTING", False):
         return reconcile_dead()
     if rate_limit.claim(
-        "reconcile_dead", min_interval=_RECONCILE_DEAD_MIN_INTERVAL
+        f"reconcile_dead:{settings.HITCH_HOST_ID}", min_interval=_RECONCILE_DEAD_MIN_INTERVAL
     ):
         return reconcile_dead()
     return 0
@@ -592,7 +592,7 @@ def _reconcile_orphaned_workers_if_due() -> int:
     if getattr(settings, "TESTING", False):
         return reconcile_orphaned_workers()
     if rate_limit.claim(
-        "reconcile_orphaned_workers", min_interval=_RECONCILE_DEAD_MIN_INTERVAL
+        f"reconcile_orphaned_workers:{settings.HITCH_HOST_ID}", min_interval=_RECONCILE_DEAD_MIN_INTERVAL
     ):
         return reconcile_orphaned_workers()
     return 0

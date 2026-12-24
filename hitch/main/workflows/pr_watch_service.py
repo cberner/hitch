@@ -8,7 +8,10 @@ import threading
 import time
 from typing import Any
 
-from hitch.main.models import CodexInstance, SessionMetadata, SessionPullRequest
+from django.conf import settings
+from django.utils import timezone
+
+from hitch.main.models import CodexInstance, RefreshThrottle, SessionMetadata, SessionPullRequest
 from hitch.main.runtime import rate_limit, server_lifecycle
 from hitch.main.sessions import agent_tasks, turn_startup
 from hitch.main.sessions.execution_settings import PreviousTurnApproval
@@ -45,17 +48,28 @@ def poll_registered_prs() -> None:
     for url, records in groups.items():
         try:
             key = "pr-watch:" + hashlib.sha256(url.encode()).hexdigest()
-            if not rate_limit.claim(key):
+            attempted = timezone.now()
+            if rate_limit.claim(key, now=attempted):
+                observation = pr_watch.observe_pr(
+                    cwd=records[0].cwd,
+                    url=url,
+                    command_timeout_seconds=pr_watch._command_timeout_provider(
+                        deadline=time.monotonic() + _OBSERVATION_SECONDS,
+                        monotonic=time.monotonic,
+                        cancel_requested=lambda: False,
+                    ),
+                )
+                if settings.HITCH_HOSTS:
+                    RefreshThrottle.objects.filter(key=key, attempted_at=attempted).update(pr_observation=observation)
+            elif settings.HITCH_HOSTS:
+                # One GitHub read per URL, but each daemon delivers its own registrations.
+                cached = RefreshThrottle.objects.filter(key=key).first()
+                if not cached or not cached.pr_observation:
+                    continue
+                observation = cached.pr_observation
+                records = [record for record in records if record.updated_at < cached.attempted_at]
+            else:
                 continue
-            observation = pr_watch.observe_pr(
-                cwd=records[0].cwd,
-                url=url,
-                command_timeout_seconds=pr_watch._command_timeout_provider(
-                    deadline=time.monotonic() + _OBSERVATION_SECONDS,
-                    monotonic=time.monotonic,
-                    cancel_requested=lambda: False,
-                ),
-            )
         except Exception:
             logger.exception("PR watch poll failed for %s; will retry", url)
             continue

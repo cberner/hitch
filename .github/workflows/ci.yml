@@ -122,6 +122,9 @@ jobs:
       - name: Run tests and coverage
         run: just coverage
 
+      - name: Check multi-host behavior over HTTP
+        run: HITCH_TEST_IMAGE_READY=1 scripts/test-in-podman test-hosts
+
       - name: Run integration tests
         # Coverage already built and checked this exact checkout. Reuse its
         # image instead of rebuilding it and rerunning Ruff/mypy a second time.

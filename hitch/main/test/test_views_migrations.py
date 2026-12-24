@@ -1508,6 +1508,18 @@ class RemoveAutonomousGoalsMigrationTests(TransactionTestCase):
         self.assertEqual(new.get_model("main", "SystemWorkflow").objects.get(pk=workflow.pk).status, "completed")
         self.assertEqual(new.get_model("main", "SystemAgentRun").objects.get(instance_id=instance.pk).status, "failed")
         self.assertEqual(new.get_model("main", "CodexInstance").objects.get(pk=instance.pk).status, "failed")
+        self.assertEqual(new.get_model("main", "CodexInstance").objects.get(pk=user_instance.pk).status, "running")
+        self.assertEqual(new.get_model("main", "ApprovalRequest").objects.get(pk=approval.pk).decision, "cancel")
+        self.assertEqual(
+            new.get_model("main", "UserInputRequest").objects.get(pk=user_input.pk).response,
+            {"answers": {}},
+        )
+
+        latest = self._migrate(leaf).loader.project_state(leaf).apps
+        checkout = latest.get_model("main", "ProjectCheckout").objects.get(project_id=project.pk)
+        self.assertEqual(checkout.repo_path, "/repo")
+        migrated = latest.get_model("main", "CodexInstance").objects.get(pk=user_instance.pk)
+        self.assertEqual(migrated.host_id, checkout.host_id)
         from hitch.main.runtime import reconciliation
 
         with (
@@ -1517,12 +1529,6 @@ class RemoveAutonomousGoalsMigrationTests(TransactionTestCase):
         ):
             self.assertEqual(reconciliation.reconcile_orphaned_workers(), 1)
         kill.assert_called_once_with(999, instance.pk)
-        self.assertEqual(new.get_model("main", "CodexInstance").objects.get(pk=user_instance.pk).status, "running")
-        self.assertEqual(new.get_model("main", "ApprovalRequest").objects.get(pk=approval.pk).decision, "cancel")
-        self.assertEqual(
-            new.get_model("main", "UserInputRequest").objects.get(pk=user_input.pk).response,
-            {"answers": {}},
-        )
 
     def test_upgrade_releases_only_owned_snapshot_refs_without_running_hooks(self) -> None:
         leaf = MigrationExecutor(connection).loader.graph.leaf_nodes("main")

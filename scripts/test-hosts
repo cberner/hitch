@@ -1,0 +1,171 @@
+"""Run only inside the isolated test container with two separate installations."""
+
+import http.cookiejar
+import json
+import os
+import re
+import secrets
+import subprocess
+import time
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+import django
+from django.core.management import call_command
+from django.test import override_settings
+from django.test.client import BOUNDARY, MULTIPART_CONTENT, encode_multipart
+from django.utils import timezone
+
+ORIGIN = "http://127.0.0.1:9101"
+
+
+def environment(host):
+    home = Path("/tmp", host)
+    subprocess.run(["git", "init", "-q", home / "repo"], check=True)
+    (home / ".codex").mkdir()
+    return dict(
+        os.environ,
+        HOME=str(home),
+        HITCH_HOME_DIR=str(home / ".hitch"),
+        CODEX_HOME=str(home / ".codex"),
+        HITCH_HOST_ID=host,
+        HITCH_ENABLE_DEBUG_TOOLBAR="0",
+    )
+
+
+def main():
+    central = environment("a")
+    remote = environment("b")
+    token = secrets.token_urlsafe()
+    central["HITCH_DAEMONS"] = json.dumps({"b": token})
+    remote.update(HITCH_SERVER_URL=ORIGIN, HITCH_DAEMON_TOKEN=token, PYTHONPATH="/tmp/remote")
+    os.environ.update(central)
+    django.setup()
+    call_command("migrate", interactive=False, verbosity=0)
+
+    from hitch.main import swarm
+    from hitch.main.models import CodexInstance, Project, ProjectCheckout, SessionMetadata, SwarmMessage
+
+    create_thread = """
+from pathlib import Path
+from openai_codex import Codex
+from hitch.main.runtime import codex_pool
+with Codex(config=codex_pool.app_server_config()) as codex:
+    thread = codex._client.thread_start({"cwd": str(Path.home() / "repo")}).thread
+    codex._client.thread_set_name(thread.id, Path.home().name)
+    codex._client.thread_read(thread.id, include_turns=True)
+    print(thread.id)
+"""
+
+    def run_on(env, code):
+        return subprocess.check_output(
+            ["python", "manage.py", "shell", "--verbosity", "0", "-c", code],
+            env=env,
+            cwd=env["PYTHONPATH"],
+            text=True,
+        ).strip()
+
+    project = Project.objects.create(name="Shared", auto_pull_enabled=False)
+    sender = run_on(central, create_thread)
+    recipient = run_on(remote, create_thread)
+    for host, thread in [("a", sender), ("b", recipient)]:
+        with override_settings(HITCH_HOST_ID=host):
+            path = f"/tmp/{host}/repo"
+            ProjectCheckout.objects.create(project=project, repo_path=path)
+            SessionMetadata.objects.create(thread_id=thread, project=project, cwd=path, codex_updated_at=timezone.now())
+            CodexInstance.objects.create(
+                thread_id=thread,
+                cwd=path,
+                events_path="/dev/null",
+                status="completed",
+                pid=0,
+                approval_mode="deny_all",
+            )
+    msg = swarm.dm(sender, {"action": "send", "session_id": recipient, "message": "host smoke test"})
+
+    def delivered():
+        return SwarmMessage.objects.get(pk=msg["message_id"]).delivered_at is not None
+
+    client = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
+
+    def get(path):
+        with client.open(ORIGIN + path, timeout=20) as response:
+            return response.read()
+
+    server = subprocess.Popen(
+        [
+            "gunicorn",
+            "--workers",
+            "1",
+            "--threads",
+            "64",
+            "--bind",
+            "127.0.0.1:9101",
+            "hitch.static_wsgi:application",
+        ],
+        env=central,
+    )
+    processes = [server]
+    try:
+        for _ in range(50):
+            try:
+                board = get(f"/swarm/?board={msg['board_id']}")
+                break
+            except urllib.error.URLError:
+                time.sleep(0.2)
+        else:
+            raise AssertionError("Server did not start")
+        assert b"host smoke test" in board
+        assert not delivered()
+        try:
+            get(f"/sessions/{recipient}/stream/")
+            raise AssertionError("Offline host fell back")
+        except urllib.error.HTTPError as error:
+            assert error.code == 503
+        print("Offline DM queued and visible on the central Swarm page", flush=True)
+        processes.append(subprocess.Popen(["python", "manage.py", "hitch_daemon"], cwd="/tmp/remote", env=remote))
+        for _ in range(30):
+            if delivered():
+                break
+            time.sleep(1)
+        assert delivered()
+        workers = list(CodexInstance.all_hosts.filter(thread_id=recipient).order_by("pk"))
+        assert len(workers) == 2 and workers[-1].host_id == "b" and "host smoke test" in workers[-1].prompt
+        assert recipient.encode() in get("/")
+        run_on(remote, f"""
+from hitch.main import swarm
+assert swarm.dm("{recipient}", {{"action":"sessions"}})["sessions"][0]["host"] == "a"
+reply = swarm.dm("{recipient}", {{"action":"send", "session_id":"{sender}", "message":"reply test"}})
+assert reply["board_id"] == {msg["board_id"]}
+""")
+        history = swarm.dm(sender, {"action": "read", "session_id": recipient})
+        assert history["messages"][-1]["message"] == "reply test"
+        print("Remote delivery, discovery and reciprocal history passed", flush=True)
+        assert b"retry:" in get(f"/sessions/{recipient}/stream/")
+        form = get("/sessions/new/?host=b")
+        assert b'value="b" selected>b<' in form
+        csrf = re.search(b'name="csrfmiddlewaretoken" value="([^"]+)"', form).group(1).decode()
+        payload = encode_multipart(
+            BOUNDARY,
+            {
+                "prompt": "new remote session",
+                "project": str(project.pk),
+                "csrfmiddlewaretoken": csrf,
+            },
+        )
+        request = urllib.request.Request(ORIGIN + "/sessions/new/?host=b", payload, {"Content-Type": MULTIPART_CONTENT})
+        with client.open(request, timeout=20) as page:
+            new_thread = page.url.strip("/").split("/")[-1]
+            assert SessionMetadata.all_hosts.get(thread_id=new_thread).host_id == "b"
+            page.read()
+        assert not Path("/tmp/remote/db.sqlite3").exists()
+        print("Remote SSE, CSRF, multipart POST, Codex thread creation and redirect passed", flush=True)
+    finally:
+        for process in reversed(processes):
+            process.terminate()
+            process.wait(timeout=15)
+
+
+if __name__ == "__main__":
+    main()

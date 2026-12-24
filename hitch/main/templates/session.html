@@ -88,6 +88,7 @@
                 <span class="meta-item"><span class="meta-label">id</span><code>{{ thread.id }}</code></span>
                 <span class="meta-item"><span class="meta-label">model</span><code data-session-model>{{ session_model }}</code></span>
                 <span class="meta-item"><span class="meta-label">reasoning</span><code data-session-effort>{{ session_reasoning }}</code></span>
+                {% if host_ids %}<span class="meta-item"><span class="meta-label">host</span>{{ current_host }}</span>{% endif %}
                 <span class="meta-item"><span class="meta-label">cwd</span><code>{{ thread.cwd }}</code></span>
                 <span class="meta-item"><span class="meta-label">updated</span><time data-ts="{{ thread.updated_at }}">{{ thread.updated_at }}</time></span>
             </p>

@@ -6,6 +6,7 @@ import logging
 import threading
 import time
 
+from django.conf import settings
 from django.db import close_old_connections
 
 from hitch.main.runtime import disk_cleanup, reconciliation, retention, server_lifecycle, swarm_delivery
@@ -32,6 +33,10 @@ def start_maintenance_scheduler() -> bool:
     """Start the in-process runtime maintenance scheduler when enabled."""
     if not _maintenance_scheduler_enabled():
         return False
+    if settings.HITCH_HOSTS:
+        from hitch.main.runtime.host_refresh import start_host_refresh
+
+        start_host_refresh()
     pr_watch_service.start_pr_watch_scheduler()
     swarm_delivery.start_scheduler()
     return _scheduler.start(_maintenance_scheduler_loop)

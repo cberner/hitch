@@ -33,3 +33,6 @@ Status: Implemented
 - `NS-history-keyboard`: The history icon and entries support keyboard use.
   Escape closes the list and returns focus to the icon; clicking outside closes
   it without changing the prompt.
+- `NS-host` In [multi-host deployments](multiple-hosts.md), preselect the least
+  loaded eligible host and let the user override it in a dropdown. Discover projects, bare repositories, models
+  and worktrees on that host. Side questions stay on the main chat's host.

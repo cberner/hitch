@@ -114,6 +114,8 @@ def _posted_new_session_target(
     project, error = common._posted_project(value)
     if error is not None or project is None:
         return None, error or "invalid project"
+    if not project.repo_path:
+        return None, "project has no checkout on this host"
     return _NewSessionTarget(project.repo_path, project, False, False), None
 
 

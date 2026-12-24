@@ -16,10 +16,16 @@ losing the answer.
 
 from __future__ import annotations
 
-from typing import ClassVar, override
+from typing import Any, ClassVar, override
 
 from django.conf import settings
-from django.db import models
+from django.db import models, transaction
+
+
+class ProjectManager(models.Manager["Project"]):
+    @override
+    def get_queryset(self) -> models.QuerySet[Project]:
+        return super().get_queryset().prefetch_related("checkouts")
 
 
 class Project(models.Model):
@@ -35,8 +41,6 @@ class Project(models.Model):
     )
 
     name = models.CharField(max_length=200)
-    repo_path = models.CharField(max_length=4096, unique=True)
-    git_common_dir = models.CharField(max_length=4096, blank=True, default="")
     extra_system_prompt = models.TextField(blank=True, default="")
     auto_pr_mode = models.CharField(
         max_length=16,
@@ -47,12 +51,35 @@ class Project(models.Model):
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
+    objects = ProjectManager()
+
     class Meta:
-        ordering = ["name", "repo_path"]
+        ordering = ["name", "pk"]
 
     @override
     def __str__(self) -> str:
         return self.name
+
+    @classmethod
+    @transaction.atomic
+    def create_with_checkout(cls, *, repo_path: str, git_common_dir: str = "", **kwargs: Any) -> Project:
+        project = cls.objects.create(**kwargs)
+        ProjectCheckout.objects.create(project=project, repo_path=repo_path, git_common_dir=git_common_dir)
+        return project
+
+    @property
+    def local_checkout(self) -> ProjectCheckout | None:
+        return next((row for row in self.checkouts.all() if row.host_id == current_host()), None)
+
+    @property
+    def repo_path(self) -> str:
+        checkout = self.local_checkout
+        return checkout.repo_path if checkout else ""
+
+    @property
+    def git_common_dir(self) -> str:
+        checkout = self.local_checkout
+        return checkout.git_common_dir if checkout else ""
 
 
 class RecentPrompt(models.Model):
@@ -66,7 +93,42 @@ class RecentPrompt(models.Model):
         return f"RecentPrompt(id={self.pk})"
 
 
-class SessionMetadata(models.Model):
+def current_host() -> str:
+    return str(settings.HITCH_HOST_ID)
+
+
+class LocalManager[T: models.Model](models.Manager[T]):
+    """Keep filesystem and process operations local unless explicitly aggregating."""
+
+    @override
+    def get_queryset(self) -> models.QuerySet[T]:
+        return super().get_queryset().filter(host_id=current_host())
+
+
+class HostOwned(models.Model):
+    host_id = models.CharField(max_length=64, default=current_host, editable=False)
+
+    class Meta:
+        abstract = True
+
+
+class ProjectCheckout(HostOwned):
+    project = models.ForeignKey(Project, related_name="checkouts", on_delete=models.CASCADE)
+    repo_path = models.CharField(max_length=4096)
+    git_common_dir = models.CharField(max_length=4096, blank=True, default="")
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["host_id", "project"], name="host_project"),
+            models.UniqueConstraint(fields=["host_id", "repo_path"], name="host_checkout"),
+        ]
+
+    @override
+    def __str__(self) -> str:
+        return f"{self.host_id}: {self.repo_path}"
+
+
+class SessionMetadata(HostOwned):
     """Local metadata for a Codex thread that Hitch does not own on disk."""
 
     thread_id = models.CharField(max_length=128, unique=True)
@@ -103,6 +165,9 @@ class SessionMetadata(models.Model):
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
+    objects = LocalManager["SessionMetadata"]()
+    all_hosts = models.Manager["SessionMetadata"]()
+
     class Meta:
         indexes = [
             # The global session list (``indexed_sessions``) orders the whole
@@ -131,24 +196,30 @@ class SessionMetadata(models.Model):
         return f"SessionMetadata(thread_id={self.thread_id}, project={self.project_id})"
 
 
-class SessionIndexSyncState(models.Model):
+class SessionIndexSyncState(HostOwned):
     """Last successful refresh timestamps for Codex session-list sources."""
 
     SOURCE_ACTIVE = "active"
     SOURCE_ARCHIVED = "archived"
 
-    source = models.CharField(max_length=32, unique=True)
+    source = models.CharField(max_length=32)
     last_synced_at = models.DateTimeField(null=True, blank=True, db_index=True)
     is_complete = models.BooleanField(default=False)
     next_cursor = models.CharField(max_length=256, blank=True, default="")
     updated_at = models.DateTimeField(auto_now=True)
+
+    objects = LocalManager["SessionIndexSyncState"]()
+    all_hosts = models.Manager["SessionIndexSyncState"]()
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["host_id", "source"], name="host_index_source")]
 
     @override
     def __str__(self) -> str:
         return f"SessionIndexSyncState(source={self.source})"
 
 
-class SessionPullRequest(models.Model):
+class SessionPullRequest(HostOwned):
     """Durable PR state registered by a visible session's watch tool."""
 
     WATCH_OWNER_INSTANCE_STATE_KEY: ClassVar[str] = "watch_owner_instance_id"
@@ -159,6 +230,9 @@ class SessionPullRequest(models.Model):
     state = models.JSONField(default=dict, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
+
+    objects = LocalManager["SessionPullRequest"]()
+    all_hosts = models.Manager["SessionPullRequest"]()
 
     class Meta:
         indexes = [
@@ -192,6 +266,7 @@ class RefreshThrottle(models.Model):
 
     key = models.CharField(max_length=255, unique=True)
     attempted_at = models.DateTimeField(db_index=True)
+    pr_observation = models.JSONField(null=True, blank=True)
     updated_at = models.DateTimeField(auto_now=True)
 
     @override
@@ -199,7 +274,7 @@ class RefreshThrottle(models.Model):
         return f"RefreshThrottle(key={self.key})"
 
 
-class CodexInstance(models.Model):
+class CodexInstance(HostOwned):
     """One row per spawned Codex worker subprocess.
 
     A worker is detached from the Django parent so it survives a server
@@ -273,6 +348,9 @@ class CodexInstance(models.Model):
     codex_error_info = models.JSONField(default=None, blank=True, null=True)
     agent_kind = models.CharField(max_length=64, blank=True, default="")
     user_message_index = models.PositiveIntegerField(null=True, blank=True, db_index=True)
+
+    objects = LocalManager["CodexInstance"]()
+    all_hosts = models.Manager["CodexInstance"]()
 
     class Meta:
         indexes = [

@@ -13,7 +13,7 @@ from pathlib import Path
 from django.conf import settings
 
 from hitch.main import checkouts
-from hitch.main.models import CodexInstance, SessionMetadata
+from hitch.main.models import CodexInstance, SessionMetadata, current_host
 from hitch.main.runtime.file_locks import FileLease, lock_fd
 
 _session_locks = threading.local()
@@ -58,13 +58,20 @@ def hold(
         return
     try:
         held.add(thread_id)
-        cwd = SessionMetadata.objects.filter(thread_id=thread_id).values_list("cwd", flat=True).first()
+        session = SessionMetadata.all_hosts.filter(thread_id=thread_id).values("host_id", "cwd").first()
+        if session and session["host_id"] != current_host():
+            yield False
+            return
+        cwd = session["cwd"] if session else ""
         if not cwd:
-            cwd = (
-                CodexInstance.objects.filter(thread_id=thread_id).order_by("-pk")
-                .values_list("cwd", flat=True).first()
+            previous = (
+                CodexInstance.all_hosts.filter(thread_id=thread_id).order_by("-pk").values("host_id", "cwd").first()
             )
-        with checkouts.hold_many((cwd or "", observed_cwd), blocking=blocking) as acquired:
+            if previous and previous["host_id"] != current_host():
+                yield False
+                return
+            cwd = previous["cwd"] if previous else ""
+        with checkouts.hold_many((cwd, observed_cwd), blocking=blocking) as acquired:
             yield acquired
     finally:
         held.remove(thread_id)

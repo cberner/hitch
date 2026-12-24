@@ -28,6 +28,7 @@ from hitch.main.models import (
     ArchivedSessionTokenUsage,
     Project,
     SessionMetadata,
+    current_host,
 )
 from hitch.main.runtime import app_server_pool, rollout
 from hitch.main.runtime.rollout_state import (
@@ -442,7 +443,11 @@ def _lifetime_token_usage_for_metadata(
         cache = cached_usage_by_thread_id.get(metadata.thread_id)
         cache_state = _usage_token_cache_state(metadata, cache)
         if cache_state.refresh_pending:
-            refresh_pending_count += 1
+            if metadata.host_id == current_host():
+                refresh_pending_count += 1
+            elif cache_state.cache_usable and cache and cache.rollout_mtime_ns:
+                # Remote sweeps run on the owner, independently of this page.
+                partial_count += 1
         if cache is None or not cache_state.cache_usable or cache.rollout_mtime_ns == 0:
             partial_count += 1
         if cache is None or not cache_state.cache_usable:
@@ -492,7 +497,7 @@ def _usage_token_refresh_candidates(
             usage_last_checked_at=metadata.usage_last_checked_at,
         )
         for metadata in metadata_rows
-        if metadata.thread_id
+        if metadata.thread_id and metadata.host_id == current_host()
     ]
 
 

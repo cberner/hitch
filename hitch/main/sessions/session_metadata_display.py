@@ -31,6 +31,7 @@ def _sorted_visible_index_rows(
 def _session_row_for_metadata(metadata: SessionMetadata) -> dict[str, Any]:
     return {
         "id": metadata.thread_id,
+        "host_id": metadata.host_id,
         "cwd": metadata.cwd,
         "updated_at": latest_updated_at(metadata.codex_updated_at),
         "display_title": metadata.codex_display_title or metadata.thread_id,

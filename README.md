@@ -51,6 +51,11 @@ git worktrees isolate agent edits under `~/.hitch/worktrees`.
 - Playwright for browser-oriented QA checks
 - Ollama as the optional local model provider used by `just run_qwen`
 
+## Multiple hosts
+
+[Deploy a daemon on each host](docs/multiple-hosts.md) to share projects, sessions,
+Swarm and usage through one HTTP API. SQLite stays on the central server.
+
 ## Local development
 
 The fastest path to a working dev server — and the only one that does not

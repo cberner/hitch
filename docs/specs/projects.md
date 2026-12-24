@@ -10,7 +10,7 @@ Define Hitch Projects and project-level settings.
 
 ### 1.2 Definitions
 
-- Project: A named local repository checkout that Hitch can associate with sessions.
+- Project: A named group of sessions with a local default repository checkout on each linked host. See [Multiple hosts](multiple-hosts.md).
 - Project default repository checkout: The project's configured `repo_path`, distinct from a session worktree when a session runs in a separate checkout.
 
 ## 2. Requirements

@@ -24,5 +24,14 @@ def server_git_hash() -> str:
     return result.stdout.strip()
 
 
+def host_context(request: HttpRequest) -> dict[str, object]:
+    from hitch.main.runtime.routing import online
+
+    offline = request.META.get("hitch.offline")
+    if offline is None:
+        offline = [host for host in settings.HITCH_HOSTS if not online(host)]
+    return {"host_ids": sorted(settings.HITCH_HOSTS), "current_host": settings.HITCH_HOST_ID, "offline_hosts": offline}
+
+
 def server_revision(_request: HttpRequest) -> dict[str, str]:
     return {"server_git_hash": server_git_hash()}

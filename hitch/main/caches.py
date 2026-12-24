@@ -23,6 +23,7 @@ from openai_codex.generated.v2_all import (
     RateLimitSnapshot,
 )
 
+from hitch.main.models import current_host
 from hitch.main.runtime import app_server_pool, rate_limit
 
 logger = logging.getLogger(__name__)
@@ -306,7 +307,7 @@ def _refresh_rate_limits_cache_best_effort(*, enable_memories: bool) -> None:
         # Hit OpenAI for the account rate limits only when the central, app-wide
         # debounce floor allows; otherwise serve the last cached value. This is
         # the cross-process guard the per-process TTL cannot provide.
-        claimed = rate_limit.claim(_RATE_LIMITS_RATE_LIMIT_KEY)
+        claimed = rate_limit.claim(f"{_RATE_LIMITS_RATE_LIMIT_KEY}:{current_host()}")
         if claimed:
             close_old_connections()
             with app_server_pool.borrow_codex(

@@ -53,7 +53,7 @@ def claim(
             # which returns ``created=False`` for the existing (now-fresh) row.
             won = RefreshThrottle.objects.filter(
                 key=key, attempted_at__lte=threshold
-            ).update(attempted_at=moment)
+            ).update(attempted_at=moment, pr_observation=None)
             if won:
                 return True
             _, created = RefreshThrottle.objects.get_or_create(

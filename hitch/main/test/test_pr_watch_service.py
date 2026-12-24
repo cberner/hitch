@@ -4,7 +4,7 @@ from collections.abc import Callable
 from typing import Any, override
 from unittest.mock import MagicMock, patch
 
-from django.test import TestCase
+from django.test import TestCase, override_settings
 from django.urls import reverse
 
 from hitch.main.management.commands import codex_worker
@@ -607,6 +607,30 @@ class PersistentPrWatchTests(TestCase):
         self.assertEqual(spawn.call_count, 2)
         pr_watch_service.poll_registered_prs()
         observe.assert_called_once()
+
+    @override_settings(HITCH_HOSTS=["local", "second"])
+    def test_hosts_share_one_poll_and_deliver_locally(self) -> None:
+        with override_settings(HITCH_HOST_ID="second"):
+            other = CodexInstance.objects.create(
+                pid=0, thread_id="other", cwd="/work", events_path="/dev/null", status="completed",
+            )
+            pr_tracking.begin_pr_watch_invocation(
+                thread_id=other.thread_id, cwd=other.cwd, instance_id=other.pk, user_message_index=0,
+                agent_kind=agent_tasks.PR_PUBLISH_AGENT_KIND, requested_pr={"url": _PR_URL},
+            )
+        with (
+            patch.object(pr_watch, "observe_pr", return_value=_observation(feedback="Review")) as observe,
+            patch("hitch.main.runtime.codex_pool._spawn_turn") as spawn,
+        ):
+            pr_watch_service.poll_registered_prs()
+            spawn.assert_called_once()
+            self.assertEqual(spawn.call_args.kwargs["thread_id"], self.owner.thread_id)
+            with override_settings(HITCH_HOST_ID="second"):
+                pr_watch_service.poll_registered_prs()
+                self.assertEqual(spawn.call_args.kwargs["thread_id"], other.thread_id)
+                pr_watch_service.poll_registered_prs()
+            self.assertEqual(spawn.call_count, 2)
+            observe.assert_called_once()
 
     @patch("hitch.main.workflows.pr_watch_service.poll_registered_prs")
     @patch("hitch.main.workflows.pr_watch_service._scheduler.start")
