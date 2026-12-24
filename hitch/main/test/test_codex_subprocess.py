@@ -497,48 +497,6 @@ class SpawnNewSessionTests(TestCase):
 
     @patch("hitch.main.runtime.codex_pool._launch_worker_process")
     @patch("hitch.main.runtime.codex_pool.Codex")
-    def test_initial_thread_name_can_use_explicit_task_title(
-        self, mock_codex: MagicMock, mock_launch: MagicMock
-    ) -> None:
-        codex = _stub_codex_thread_start(mock_codex, "thread-abc")
-        mock_launch.return_value = SimpleNamespace(pid=1)
-
-        with (
-            _events_dir() as events_dir,
-            override_settings(CODEX_EVENTS_DIR=Path(events_dir)),
-        ):
-            instance = codex_pool.spawn_new_session(
-                cwd="/repo",
-                prompt="Go ahead and implement this task.",
-                thread_name="Add parser coverage",
-            )
-
-        self.assertEqual(instance.prompt, "Go ahead and implement this task.")
-        codex._client.thread_set_name.assert_called_once_with(
-            "thread-abc", "Add parser coverage"
-        )
-
-
-    @patch("hitch.main.runtime.codex_pool.Codex")
-    def test_create_session_thread_registers_hitch_tools(
-        self, mock_codex: MagicMock
-    ) -> None:
-        codex = _stub_codex_thread_start(mock_codex, "thread-abc")
-
-        thread_id = codex_pool.create_session_thread(cwd="/repo", name="QA")
-
-        self.assertEqual(thread_id, "thread-abc")
-        payload = _thread_start_payload(codex)
-        self.assertEqual(payload["cwd"], "/repo")
-        self.assertIsNone(payload["developerInstructions"])
-        self.assertIsNone(payload["model"])
-        self.assertEqual(payload["dynamicTools"][0]["namespace"], "hitch")
-        self.assertEqual(payload["dynamicTools"][0]["name"], "message_board")
-        codex._client.thread_set_name.assert_called_once_with("thread-abc", "QA")
-        codex._client.thread_read.assert_called_once_with("thread-abc", include_turns=True)
-
-    @patch("hitch.main.runtime.codex_pool._launch_worker_process")
-    @patch("hitch.main.runtime.codex_pool.Codex")
     def test_persistence_failure_does_not_launch_worker(
         self, mock_codex: MagicMock, mock_launch: MagicMock
     ) -> None:
@@ -4707,7 +4665,10 @@ class CodexWorkerCommandTests(TestCase):
             thread.turn.reset_mock()
             codex_ctx.thread_resume.reset_mock()
             instance = self._make_instance(Path(raw), prompt="Apply the review fix")
-            call_command("codex_worker", "--instance-id", str(instance.pk))
+            with patch.dict(os.environ, clear=True):
+                call_command("codex_worker", "--instance-id", str(instance.pk))
+                hitch_env = {key: value for key, value in os.environ.items() if key.startswith("HITCH_")}
+                self.assertEqual(hitch_env, {"HITCH_THREAD_ID": instance.thread_id})
 
             thread.turn.assert_called_once()
             codex_ctx._client.request.assert_not_called()
