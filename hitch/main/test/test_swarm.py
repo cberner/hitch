@@ -1,0 +1,159 @@
+import json
+import tempfile
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any, override
+from unittest.mock import patch
+
+from django.test import TestCase, override_settings
+from django.urls import reverse
+
+from hitch.main.models import CodexInstance, Project, SessionMetadata, SwarmMessage
+from hitch.main.runtime import codex_pool, swarm_delivery
+from hitch.main.runtime.codex_tools import ToolContext, handle_dynamic_tool_call, registered_dynamic_tool_specs
+from hitch.main.test.support import _seed_cookies
+
+
+class SwarmTests(TestCase):
+    @override
+    def setUp(self) -> None:
+        self.project = Project.objects.create(name="Main", repo_path="/repo")
+        self.other = Project.objects.create(name="Other", repo_path="/other")
+        for name in ("alpha", "beta", "gamma", "outside"):
+            project = self.other if name == "outside" else self.project
+            SessionMetadata.objects.create(
+                thread_id=name, codex_name=name.title(), project=project, cwd=project.repo_path,
+            )
+            CodexInstance.objects.create(
+                thread_id=name, cwd=project.repo_path, pid=0, events_path="/dev/null",
+                status=CodexInstance.STATUS_COMPLETED, model=name, approval_mode="deny_all",
+                sandbox_policy="workspaceWrite", plan_mode=True,
+            )
+
+    def call(self, thread: str, tool: str, action: str, *, ok: bool = True, **kwargs: Any) -> dict[str, Any]:
+        result = handle_dynamic_tool_call(
+            {"tool": tool, "arguments": {"action": action, **kwargs}},
+            ToolContext(thread_id=thread, cwd="/repo"),
+        )
+        body = result["contentItems"][0]["text"]
+        self.assertEqual(result["success"], ok, body)
+        data: dict[str, Any] = json.loads(body) if ok else {}
+        return data
+
+    def test_registration_and_validation(self) -> None:
+        names = {tool["name"] for tool in registered_dynamic_tool_specs()}
+        self.assertTrue({"message_board", "dm"} <= names)
+        self.assertNotIn("propose_session", names)
+        with patch("hitch.main.runtime.codex_tools.connection.close") as close:
+            self.call("alpha", "dm", "list")
+            close.assert_called_once_with()
+        for params in (None, {"tool": 1}, {"tool": "dm", "arguments": []}):
+            self.assertFalse(handle_dynamic_tool_call(params, ToolContext("/repo", "alpha"))["success"])
+        self.call("missing", "dm", "sessions", ok=False)
+        self.call("alpha", "message_board", "create", name="  ", ok=False)
+        self.call("alpha", "message_board", "read", board_id=True, ok=False)
+        self.call("alpha", "dm", "send", session_id="alpha", message="echo", ok=False)
+        self.call("alpha", "dm", "send", session_id="beta", message="", ok=False)
+        self.assertEqual(self.call("alpha", "dm", "list")["conversations"], [])
+        SessionMetadata.objects.filter(thread_id="alpha").update(project=None)
+        self.call("alpha", "message_board", "list", ok=False)
+
+    def test_project_boards_preserve_history_without_waking_sessions(self) -> None:
+        board = self.call("alpha", "message_board", "create", name=" Updates ")
+        self.assertEqual(board["name"], "Updates")
+        key = board["board_id"]
+        self.call("alpha", "message_board", "create", name="Updates", ok=False)
+        self.assertEqual(self.call("beta", "message_board", "list")["boards"], [board])
+        self.assertEqual(self.call("outside", "message_board", "list")["boards"], [])
+        for action in ("post", "archive", "read"):
+            self.call("outside", "message_board", action, board_id=key, message="no", ok=False)
+        first = self.call("beta", "message_board", "post", board_id=key, message="first")
+        self.call("alpha", "message_board", "post", board_id=key, message="next")
+        self.call("beta", "message_board", "archive", board_id=key)
+        self.call("beta", "message_board", "post", board_id=key, message="late", ok=False)
+        history = self.call("gamma", "message_board", "read", board_id=key, after_id=first["message_id"])
+        self.assertTrue(history["archived"])
+        self.assertEqual([row["message"] for row in history["messages"]], ["next"])
+        self.assertFalse(SwarmMessage.objects.filter(recipient__isnull=False).exists())
+
+    def test_private_pair_and_discovery(self) -> None:
+        SessionMetadata.objects.filter(thread_id="gamma").update(codex_archived=True)
+        self.assertEqual(self.call("alpha", "dm", "sessions")["sessions"], [{"session_id": "beta", "name": "Beta"}])
+        for peer in ("outside", "gamma"):
+            self.call("alpha", "dm", "send", session_id=peer, message="hello", ok=False)
+        SessionMetadata.objects.filter(thread_id="gamma").update(codex_archived=False)
+        first = self.call("beta", "dm", "send", session_id="alpha", message="hello")
+        reply = self.call("alpha", "dm", "send", session_id="beta", message="hi")
+        self.assertEqual(first["board_id"], reply["board_id"])
+        self.assertEqual(self.call("beta", "dm", "list")["conversations"][0]["session_id"], "alpha")
+        history = self.call("alpha", "dm", "read", session_id="beta")
+        self.assertEqual(history["name"], "Beta to Alpha")
+        self.assertEqual([row["message"] for row in history["messages"]], ["hello", "hi"])
+        self.assertEqual(self.call("gamma", "dm", "list")["conversations"], [])
+        self.call("gamma", "dm", "read", session_id="alpha", ok=False)
+        self.assertEqual(self.call("alpha", "message_board", "list")["boards"], [])
+        self.call("gamma", "message_board", "read", board_id=first["board_id"], ok=False)
+
+    def test_steer_retries_then_delivers_once_in_order(self) -> None:
+        for body in ("one", "two"):
+            self.call("alpha", "dm", "send", session_id="beta", message=body)
+        workers = CodexInstance.objects.filter(thread_id="beta")
+        workers.update(status=CodexInstance.STATUS_STARTING)
+        with patch.object(codex_pool, "steer_instance", side_effect=[None, True, True]) as steer:
+            swarm_delivery.deliver_pending()
+            steer.assert_not_called()
+            workers.update(status=CodexInstance.STATUS_RUNNING)
+            for _ in range(4):
+                swarm_delivery.deliver_pending()
+        self.assertEqual([call.kwargs["prompt"] for call in steer.call_args_list], [
+            f"[Swarm DM from session Alpha (alpha)]\n\n{text}" for text in ("one", "one", "two")
+        ])
+        self.assertFalse(SwarmMessage.objects.filter(delivered_at=None).exists())
+
+    def test_idle_delivery_rechecks_project_and_uses_recipient_settings(self) -> None:
+        self.call("alpha", "dm", "send", session_id="beta", message="Ready?")
+        recipient = SessionMetadata.objects.filter(thread_id="beta")
+        with (
+            patch.object(swarm_delivery, "_is_allowed_session_cwd", return_value=True),
+            tempfile.TemporaryDirectory() as raw,
+            override_settings(CODEX_EVENTS_DIR=Path(raw)),
+            patch.object(codex_pool, "_launch_worker_process", return_value=SimpleNamespace(pid=0)) as spawn,
+        ):
+            recipient.update(project=self.other)
+            swarm_delivery.deliver_pending()
+            recipient.update(project=self.project, codex_archived=True)
+            swarm_delivery.deliver_pending()
+            spawn.assert_not_called()
+            recipient.update(codex_archived=False)
+            swarm_delivery.deliver_pending()
+            swarm_delivery.deliver_pending()
+        spawn.assert_called_once()
+        worker = CodexInstance.objects.get(pk=spawn.call_args.kwargs["instance_id"])
+        self.assertEqual(worker.thread_id, "beta")
+        self.assertEqual(worker.model, "beta")
+        self.assertEqual(worker.approval_mode, "deny_all")
+        self.assertEqual(worker.sandbox_policy, "workspaceWrite")
+        self.assertTrue(worker.plan_mode)
+        self.assertEqual(worker.prompt, "[Swarm DM from session Alpha (alpha)]\n\nReady?")
+        self.assertIsNotNone(SwarmMessage.objects.get().delivered_at)
+
+    def test_read_only_project_filtered_tab(self) -> None:
+        url = reverse("swarm")
+        self.assertContains(self.client.get(url), "Ask a session")
+        self.assertEqual(self.client.get("/inbox/").status_code, 404)
+        self.assertEqual(self.client.post(url).status_code, 405)
+        board = self.call("alpha", "message_board", "create", name="Announcements")
+        self.call("alpha", "message_board", "archive", board_id=board["board_id"])
+        hidden = self.call("outside", "message_board", "create", name="Hidden")
+        dm = self.call("alpha", "dm", "send", session_id="beta", message="<script>bad()</script>")
+        _seed_cookies(self.client, hitch_selected_project_id=str(self.project.pk))
+        response = self.client.get(url, {"board": dm["board_id"]})
+        for text in ("Announcements", "Alpha to Beta", "Queued", "&lt;script&gt;", "/sessions/alpha/"):
+            self.assertContains(response, text)
+        self.assertNotContains(response, "Hidden")
+        self.assertEqual(self.client.get(url, {"board": hidden["board_id"]}).status_code, 404)
+        self.call("beta", "dm", "send", session_id="alpha", message="Reply")
+        fragment = self.client.get(url, {"board": dm["board_id"], "fragment": "1"})
+        self.assertNotContains(fragment, "<html")
+        self.assertContains(fragment, "Reply")
+        self.assertLess(fragment.content.index(b"bad()"), fragment.content.index(b"Reply"))

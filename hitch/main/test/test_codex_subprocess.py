@@ -442,7 +442,7 @@ class SpawnNewSessionTests(TestCase):
         self.assertIsNone(payload["developerInstructions"])
         self.assertIsNone(payload["model"])
         self.assertEqual(payload["dynamicTools"][0]["namespace"], "hitch")
-        self.assertEqual(payload["dynamicTools"][0]["name"], "propose_session")
+        self.assertEqual(payload["dynamicTools"][0]["name"], "message_board")
         codex._client.thread_set_name.assert_called_once_with("thread-abc", "hi")
         codex._client.thread_read.assert_called_once_with("thread-abc", include_turns=True)
         # Worker subprocess only receives the row id and (when set) the
@@ -509,11 +509,11 @@ class SpawnNewSessionTests(TestCase):
         ):
             instance = codex_pool.spawn_new_session(
                 cwd="/repo",
-                prompt="Go ahead and implement this proposed session.",
+                prompt="Go ahead and implement this task.",
                 thread_name="Add parser coverage",
             )
 
-        self.assertEqual(instance.prompt, "Go ahead and implement this proposed session.")
+        self.assertEqual(instance.prompt, "Go ahead and implement this task.")
         codex._client.thread_set_name.assert_called_once_with(
             "thread-abc", "Add parser coverage"
         )
@@ -533,7 +533,7 @@ class SpawnNewSessionTests(TestCase):
         self.assertIsNone(payload["developerInstructions"])
         self.assertIsNone(payload["model"])
         self.assertEqual(payload["dynamicTools"][0]["namespace"], "hitch")
-        self.assertEqual(payload["dynamicTools"][0]["name"], "propose_session")
+        self.assertEqual(payload["dynamicTools"][0]["name"], "message_board")
         codex._client.thread_set_name.assert_called_once_with("thread-abc", "QA")
         codex._client.thread_read.assert_called_once_with("thread-abc", include_turns=True)
 
@@ -6005,17 +6005,13 @@ class ApprovalHandlerTests(TestCase):
         from hitch.main.runtime.codex_tools import ToolContext, handle_dynamic_tool_call
 
         with patch(
-            "hitch.main.runtime.codex_tools.create_proposed_session",
+            "hitch.main.runtime.codex_tools.swarm.message_board",
             side_effect=RuntimeError("database is locked"),
         ):
             response = handle_dynamic_tool_call(
                 {
-                    "tool": "propose_session",
-                    "arguments": {
-                        "title": "t",
-                        "summary": "s",
-                        "prompt": "p",
-                    },
+                    "tool": "message_board",
+                    "arguments": {"action": "list"},
                 },
                 ToolContext(cwd="/repo", thread_id="thread-approval"),
             )

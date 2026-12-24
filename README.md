@@ -35,7 +35,7 @@ the top level:
 - `sessions/` -- session-page support: entry/metadata display, settings and
   signed settings cookies, session indexing, stage derivation, and token
   usage.
-- `proposals/` -- follow-up session proposals and Inbox display helpers.
+- `swarm.py` -- project message boards and direct messages between coding sessions.
 - top level -- `views`, `models`, `caches`, `formatting`, and the
   git/repo utilities (`repos`, `worktrees`, `git_support`, `diffs`).
 

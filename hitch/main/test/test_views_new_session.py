@@ -1,5 +1,6 @@
 """New-session form and start-flow tests."""
 
+import html
 import os
 import tempfile
 from itertools import product
@@ -20,14 +21,12 @@ from django.test import (
     override_settings,
 )
 from django.urls import reverse
-from django.utils import timezone
 
 from hitch.main import caches
 from hitch.main import repos as repos_module
 from hitch.main.models import (
     CodexInstance,
     Project,
-    ProposedSession,
     RecentPrompt,
     SessionMetadata,
     UserSettings,
@@ -35,7 +34,6 @@ from hitch.main.models import (
 from hitch.main.runtime import input_images
 from hitch.main.sessions import (
     agent_tasks,
-    session_settings,
 )
 from hitch.main.sessions.hitch_instructions import hitch_instructions_for_turn
 from hitch.main.sessions.prompt_history import remember_initial_prompt
@@ -489,355 +487,59 @@ class NewSessionViewTests(TestCase):
                 self.assertEqual(spawn.call_args.kwargs["prompt"], prompt)
                 self.assertNotIn("plan_mode", spawn.call_args.kwargs)
 
-    @patch("hitch.main.views.common._save_posted_input_images")
+    @patch("hitch.main.repos.discover_repos", return_value=[Path("/repo")])
     @patch("hitch.main.views.common.Codex")
-    @patch("hitch.main.runtime.codex_pool.spawn_new_session")
-    @patch("hitch.main.repos.discover_repos")
-    def test_new_session_accept_losing_start_claim_redirects_without_spawn(
-        self,
-        mock_discover: MagicMock,
-        mock_spawn: MagicMock,
-        mock_codex: MagicMock,
-        mock_save_images: MagicMock,
+    def test_new_session_page_prefills_prompt_and_project_from_query(
+        self, mock_codex: MagicMock, _mock_discover: MagicMock
     ) -> None:
-        _setup_codex(mock_codex, models=[])
-        project = _make_project(repo_path=self.REPO)
-        proposal = ProposedSession.objects.create(
-            project=project,
-            title="Add parser coverage",
-        )
-        mock_discover.return_value = [Path(self.REPO)]
+        project = _make_project()
+        _setup_codex(mock_codex)
+        prompt = "Debug and fix the user's issue from session UID thread-1.\n\nUser issue: "
 
-        def reject_after_lookup(_request: Any) -> tuple[list[str], str | None]:
-            rejected = ProposedSession.objects.filter(
-                pk=proposal.pk,
-                outcome_status=ProposedSession.OUTCOME_UNSET,
-            ).update(
-                outcome_status=ProposedSession.OUTCOME_REJECTED,
-                outcome_notes="Resolved from another tab.",
-                updated_at=timezone.now(),
-            )
-            self.assertEqual(rejected, 1)
-            return [], None
+        response = self.client.get(reverse("new_session"), {"prompt": prompt, "project": str(project.pk)})
 
-        mock_save_images.side_effect = reject_after_lookup
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, html.escape(prompt))
+        self.assertContains(response, f'value="{project.pk}" selected')
 
-        response = self.client.post(
-            reverse("new_session"),
-            data={
-                "prompt": "Go ahead and implement this proposed session.",
-                "cwd": self.REPO,
-                "proposed_session": str(proposal.pk),
-            },
-        )
-
-        self.assertEqual(response.status_code, 302)
-        self.assertEqual(response.headers["Location"], reverse("inbox"))
-        mock_spawn.assert_not_called()
-        proposal.refresh_from_db()
-        self.assertEqual(proposal.outcome_status, ProposedSession.OUTCOME_REJECTED)
-        self.assertIsNone(proposal.accepted_session)
-
+    @patch("hitch.main.repos.discover_repos", return_value=[Path("/other")])
     @patch("hitch.main.views.common.Codex")
-    @patch("hitch.main.runtime.codex_pool.spawn_new_session")
-    @patch("hitch.main.repos.discover_repos")
-    def test_new_session_spawn_failure_resets_proposal_start_claim(
-        self,
-        mock_discover: MagicMock,
-        mock_spawn: MagicMock,
-        mock_codex: MagicMock,
+    def test_new_session_page_rejects_unavailable_project_from_query(
+        self, mock_codex: MagicMock, _mock_discover: MagicMock
     ) -> None:
-        _setup_codex(mock_codex, models=[])
-        project = _make_project(repo_path=self.REPO)
-        proposal = ProposedSession.objects.create(
-            project=project,
-            title="Add parser coverage",
-        )
-        mock_discover.return_value = [Path(self.REPO)]
-        mock_spawn.side_effect = RuntimeError("worker failed")
+        project = _make_project()
+        _setup_codex(mock_codex)
 
-        with self.assertRaises(RuntimeError):
-            self.client.post(
-                reverse("new_session"),
-                data={
-                    "prompt": "Go ahead and implement this proposed session.",
-                    "cwd": self.REPO,
-                    "proposed_session": str(proposal.pk),
-                },
-            )
+        response = self.client.get(reverse("new_session"), {"prompt": "debug this", "project": str(project.pk)})
 
-        proposal.refresh_from_db()
-        self.assertEqual(proposal.outcome_status, ProposedSession.OUTCOME_UNSET)
-        self.assertIsNone(proposal.accepted_session)
-        self.assertNotIn(
-            ProposedSession.ACCEPTED_SESSION_START_CLAIMED_AT_METADATA_KEY,
-            proposal.outcome_metadata,
-        )
+        self.assertEqual(response.status_code, 404)
 
-    def test_new_session_finish_ignores_replaced_start_claim(self) -> None:
-        project = _make_project(repo_path=self.REPO)
-        claim_key = ProposedSession.ACCEPTED_SESSION_START_CLAIMED_AT_METADATA_KEY
-        old_claim = "2026-06-05T14:00:00+00:00"
-        new_claim = "2026-06-05T14:45:00+00:00"
-        proposal = ProposedSession.objects.create(
-            project=project,
-            title="Add parser coverage",
-            outcome_status=ProposedSession.OUTCOME_ACCEPTED,
-            outcome_metadata={
-                "accepted_by": "user",
-                "accepted_thread_id": "",
-                claim_key: old_claim,
-            },
-        )
-        ProposedSession.objects.filter(pk=proposal.pk).update(
-            outcome_metadata={
-                "accepted_by": "user",
-                "accepted_thread_id": "",
-                claim_key: new_claim,
-            }
-        )
-        metadata = SessionMetadata.objects.create(
-            thread_id="late-thread",
-            cwd=self.REPO,
-            project=project,
-        )
-
-        new_session_views._finish_new_session_proposal_start_claim(
-            proposal,
-            metadata,
-        )
-
-        proposal.refresh_from_db()
-        self.assertEqual(proposal.outcome_status, ProposedSession.OUTCOME_ACCEPTED)
-        self.assertIsNone(proposal.accepted_session)
-        self.assertEqual(proposal.outcome_metadata[claim_key], new_claim)
-
-    def test_new_session_reset_ignores_replaced_start_claim(self) -> None:
-        project = _make_project(repo_path=self.REPO)
-        claim_key = ProposedSession.ACCEPTED_SESSION_START_CLAIMED_AT_METADATA_KEY
-        old_claim = "2026-06-05T14:00:00+00:00"
-        new_claim = "2026-06-05T14:45:00+00:00"
-        proposal = ProposedSession.objects.create(
-            project=project,
-            title="Add parser coverage",
-            outcome_status=ProposedSession.OUTCOME_ACCEPTED,
-            outcome_metadata={
-                "accepted_by": "user",
-                "accepted_thread_id": "",
-                claim_key: old_claim,
-            },
-        )
-        ProposedSession.objects.filter(pk=proposal.pk).update(
-            outcome_metadata={
-                "accepted_by": "user",
-                "accepted_thread_id": "",
-                claim_key: new_claim,
-            }
-        )
-
-        new_session_views._reset_new_session_proposal_start_claim(proposal)
-
-        proposal.refresh_from_db()
-        self.assertEqual(proposal.outcome_status, ProposedSession.OUTCOME_ACCEPTED)
-        self.assertIsNone(proposal.accepted_session)
-        self.assertEqual(proposal.outcome_metadata[claim_key], new_claim)
-
+    @patch("hitch.main.repos.discover_repos", return_value=[Path("/repo")])
     @patch("hitch.main.views.common.Codex")
-    @patch("hitch.main.runtime.codex_pool.spawn_new_session")
-    @patch("hitch.main.repos.discover_repos")
-    def test_new_session_accept_ignores_retired_proposal_setting(
-        self,
-        mock_discover: MagicMock,
-        mock_spawn: MagicMock,
-        mock_codex: MagicMock,
+    def test_new_session_page_prefills_bare_repo_cwd_from_query(
+        self, mock_codex: MagicMock, _mock_discover: MagicMock
     ) -> None:
-        _setup_codex(mock_codex, models=[])
-        project = _make_project(repo_path=self.REPO)
-        proposal = ProposedSession.objects.create(
-            project=project,
-            title="Add parser coverage",
-            outcome_metadata={
-                "auto_pr_enabled": False,
-                "auto_qa_enabled": True,
-            },
-        )
-        prompt = "Go ahead and implement this proposed session."
-        mock_discover.return_value = [Path(self.REPO)]
-        mock_spawn.return_value = SimpleNamespace(thread_id="thread-xyz")
+        project = _make_project()
+        _setup_codex(mock_codex)
 
-        response = self.client.post(
-            reverse("new_session"),
-            data={
-                "prompt": prompt,
-                "cwd": self.REPO,
-                "proposed_session": str(proposal.pk),
-                "auto_qa": "true",
-            },
-        )
+        response = self.client.get(reverse("new_session"), {"prompt": "debug this", "cwd": "/repo"})
 
-        self.assertEqual(response.status_code, 302)
-        metadata = SessionMetadata.objects.get(thread_id="thread-xyz")
-        self.assertFalse(metadata.auto_pr_enabled)
-        self.assertEqual(RecentPrompt.objects.get().prompt, prompt)
-        self.assertEqual(RecentPrompt.objects.get().project, project)
-        proposal.refresh_from_db()
-        self.assertEqual(proposal.outcome_status, ProposedSession.OUTCOME_ACCEPTED)
-        self.assertEqual(proposal.accepted_session, metadata)
-        self.assertNotIn(
-            ProposedSession.ACCEPTED_SESSION_START_CLAIMED_AT_METADATA_KEY,
-            proposal.outcome_metadata,
-        )
-        self._assert_new_session_spawn(
-            mock_spawn,
-            prompt=prompt,
-            hitch_extra_instructions=hitch_instructions_for_turn(
-                None,
-                auto_pr_enabled=False,
-            ),
-            thread_name="Add parser coverage",
-        )
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "debug this")
+        self.assertContains(response, 'value="__bare_repo__" selected')
+        self.assertContains(response, '<option value="/repo" selected>')
+        self.assertNotContains(response, f'value="{project.pk}" selected')
 
+    @patch("hitch.main.repos.discover_repos", return_value=[Path("/other")])
     @patch("hitch.main.views.common.Codex")
-    @patch("hitch.main.runtime.codex_pool.spawn_new_session")
-    @patch("hitch.main.repos.discover_repos", return_value=[])
-    def test_upgrade_recovery_starts_fresh_with_stored_target_and_auto_pr(
-        self,
-        _mock_discover: MagicMock,
-        mock_spawn: MagicMock,
-        mock_codex: MagicMock,
+    def test_new_session_page_rejects_unavailable_bare_repo_cwd(
+        self, mock_codex: MagicMock, _mock_discover: MagicMock
     ) -> None:
-        _setup_codex(mock_codex, models=[])
-        source = SessionMetadata.objects.create(
-            thread_id="legacy-source",
-            cwd=self.REPO,
-            auto_pr_enabled=False,
-        )
-        proposal = ProposedSession.objects.create(
-            source_session=source,
-            title="Recovered request",
-            prompt="Finish the interrupted request.",
-            outcome_metadata={
-                "resume_source_session": True,
-                "auto_pr_enabled": True,
-            },
-        )
-        mock_spawn.return_value = SimpleNamespace(thread_id="fresh-recovery")
+        _setup_codex(mock_codex)
 
-        with patch("hitch.main.repos.repo_root", return_value=Path(self.REPO)):
-            get_response = self.client.get(
-                reverse("new_session"),
-                {"proposed_session": str(proposal.pk)},
-            )
-            post_response = self.client.post(
-                reverse("new_session"),
-                {
-                    "prompt": proposal.prompt,
-                    "cwd": self.REPO,
-                    "proposed_session": str(proposal.pk),
-                    "auto_pr": "false",
-                },
-            )
+        response = self.client.get(reverse("new_session"), {"cwd": "/repo"})
 
-        self.assertEqual(get_response.status_code, 200)
-        self.assertEqual(post_response.status_code, 302)
-        accepted = SessionMetadata.objects.get(thread_id="fresh-recovery")
-        self.assertNotEqual(accepted.pk, source.pk)
-        self.assertTrue(accepted.auto_pr_enabled)
-        source.refresh_from_db()
-        self.assertFalse(source.auto_pr_enabled)
-        proposal.refresh_from_db()
-        self.assertEqual(proposal.accepted_session, accepted)
-        self._assert_new_session_spawn(
-            mock_spawn,
-            prompt=proposal.prompt,
-            hitch_extra_instructions=hitch_instructions_for_turn(
-                None,
-                auto_pr_enabled=True,
-                pr_title=proposal.title,
-            ),
-            thread_name=proposal.title,
-            agent_kind=agent_tasks.PR_PUBLISH_AGENT_KIND,
-            user_message_index=0,
-        )
-
-
-    @patch("hitch.main.views.common.Codex")
-    @patch("hitch.main.runtime.codex_pool.spawn_new_session")
-    @patch("hitch.main.repos.discover_repos", return_value=[Path(REPO)])
-    def test_new_session_rejects_invalid_proposed_session_matrix(
-        self,
-        mock_discover: MagicMock,
-        mock_spawn: MagicMock,
-        mock_codex: MagicMock,
-    ) -> None:
-        project = _make_project(repo_path=self.REPO)
-        other_project = _make_project(name="Other", repo_path="/home/user/other")
-        proposal = ProposedSession.objects.create(
-            project=other_project,
-            title="Add docs coverage",
-        )
-        resolved = ProposedSession.objects.create(
-            project=project,
-            title="Add parser coverage",
-            outcome_status=ProposedSession.OUTCOME_REJECTED,
-        )
-        mock_discover.return_value = [Path(self.REPO), Path(other_project.repo_path)]
-        _setup_codex(mock_codex, models=[])
-        cases = [
-            (
-                "non-numeric id",
-                {"cwd": self.REPO, "proposed_session": "not-a-number"},
-                b"proposed session is required",
-            ),
-            (
-                "zero id",
-                {"cwd": self.REPO, "proposed_session": "0"},
-                b"proposed session is required",
-            ),
-            (
-                "missing id",
-                {"cwd": self.REPO, "proposed_session": "999"},
-                b"proposed session is required",
-            ),
-            (
-                "posted project mismatch",
-                {"project": str(project.pk), "proposed_session": str(proposal.pk)},
-                b"proposed session does not match project",
-            ),
-            (
-                "implicit cwd mismatch",
-                {"cwd": self.REPO, "proposed_session": str(proposal.pk)},
-                b"proposed session does not match project",
-            ),
-            (
-                "bare repo mismatch",
-                {
-                    "project": session_settings._BARE_REPO_PROJECT_VALUE,
-                    "cwd": self.REPO,
-                    "proposed_session": str(proposal.pk),
-                },
-                b"proposed session does not match project",
-            ),
-            (
-                "resolved proposal",
-                {"project": str(project.pk), "proposed_session": str(resolved.pk)},
-                b"proposed session is required",
-            ),
-        ]
-
-        for label, data, message in cases:
-            with self.subTest(label=label):
-                response = self.client.post(
-                    reverse("new_session"),
-                    data={
-                        "prompt": "Go ahead and implement this proposed session.",
-                        **data,
-                    },
-                )
-
-                self.assertEqual(response.status_code, 400)
-                self.assertEqual(response.content, message)
-        mock_spawn.assert_not_called()
+        self.assertEqual(response.status_code, 404)
 
     @patch("hitch.main.views.common.Codex")
     @patch("hitch.main.runtime.codex_pool.spawn_new_session")

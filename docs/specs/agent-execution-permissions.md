@@ -70,7 +70,6 @@ Define how Hitch controls local Codex execution and escalation approvals.
   Session metadata owns approval snapshots independently of PR registration;
   changing permissions does not create or modify PR records or historical workers.
 - `PERM-session-approval-override`: A user session may override the global approval mode.
-- `PERM-proposal-accept-permissions`: Accepted Proposals re-resolve sandbox and approval as user sessions.
 - `PERM-live-approval-update`: Updating a running user session's approval mode affects future Hitch-routed escalations; non-routed server-side decisions use the new mode on the next turn or routed escalation.
 - `PERM-live-approval-resolve`: Switching to Deny all or Approve all resolves compatible pending Hitch prompts according to the new mode.
 - `PERM-sandbox-start-scope`: Sandbox policy is selected when a session or turn starts; later setting changes do not affect that turn except through offered escalation decisions.
@@ -131,5 +130,4 @@ Define how Hitch controls local Codex execution and escalation approvals.
 - `PERM-accept-approve-all-no-amendment`: Approve all uses only plain, non-persistent accept decisions offered by Codex; otherwise it fails closed instead of prompting or amending policy.
 - `PERM-accept-user-decision-validated`: User and automatic decisions must be offered by Codex; unavailable, timed-out, stopped, or racing decisions fail safe.
 - `PERM-accept-stop-quiet-turn`: A user can stop a turn that is blocked in a silent command without waiting for that command to emit output.
-- `PERM-accept-proposal-permissions-reset`: Accepted Proposals re-resolve sandbox and approval as user sessions.
 - `PERM-accept-automatic-approval-audit`: Non-interactive approvals, denials, and fail-closed outcomes are visible on the session detail page.

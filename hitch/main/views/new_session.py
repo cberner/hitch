@@ -1,4 +1,4 @@
-"""The new-session page and start flow, including proposal acceptance."""
+"""The new-session page and start flow."""
 
 from typing import Any, NamedTuple
 
@@ -10,23 +10,14 @@ from django.http import (
 )
 from django.shortcuts import redirect, render
 from django.urls import reverse
-from django.utils import timezone
 from django.views.decorators.http import require_http_methods
 
 from hitch.main import caches
 from hitch.main import repos as repos_module
 from hitch.main.models import (
     Project,
-    ProposedSession,
     RecentPrompt,
-    SessionMetadata,
 )
-from hitch.main.proposals.proposal_display import (
-    _attach_proposed_session_display_state,
-    _auto_pr_enabled_for_proposed_session,
-    _proposed_session_prompt,
-)
-from hitch.main.proposals.proposed_sessions import _proposal_outcome_metadata
 from hitch.main.runtime import codex_pool, reconciliation
 from hitch.main.runtime.input_images import (
     _limit_input_image_uploads,
@@ -48,14 +39,12 @@ from hitch.main.sessions.session_settings import (
     _effective_auto_pr_enabled,
     _effective_sandbox_policy_for_cwd,
     _new_session_form_context,
-    _project_for_proposed_session,
     _reasoning_effort_values,
     _rendered_settings_with_guest_effort_default,
     _resolved_settings,
     _save_user_settings,
     _selected_project_for_settings,
     _stored_settings,
-    _target_cwd_for_proposed_session,
     _validate_model_and_effort_against_models,
 )
 from hitch.main.sessions.settings_cookies import (
@@ -81,41 +70,6 @@ class _NewSessionTarget(NamedTuple):
     project: Project | None
     project_cleared: bool
     requires_discovered_repo: bool
-
-
-_UPGRADE_RECOVERY_METADATA_KEY = "resume_source_session"
-
-
-def _is_upgrade_recovery_proposal(
-    proposed_session: ProposedSession | None,
-) -> bool:
-    return bool(
-        proposed_session is not None
-        and proposed_session.source_session is not None
-        and isinstance(proposed_session.outcome_metadata, dict)
-        and proposed_session.outcome_metadata.get(_UPGRADE_RECOVERY_METADATA_KEY)
-        is True
-    )
-
-
-def _proposal_has_usable_stored_target(
-    proposed_session: ProposedSession | None,
-    cwd: str,
-) -> bool:
-    """Allow migrated proposals to start fresh from their stored repository."""
-    return bool(
-        _is_upgrade_recovery_proposal(proposed_session)
-        and cwd
-        and cwd == _target_cwd_for_proposed_session(proposed_session)
-        and repos_module.repo_root(cwd) is not None
-    )
-
-
-def _proposal_has_explicit_auto_pr_setting(
-    proposed_session: ProposedSession,
-) -> bool:
-    metadata = proposed_session.outcome_metadata
-    return isinstance(metadata, dict) and "auto_pr_enabled" in metadata
 
 
 def _new_session_post_models_and_settings(
@@ -161,143 +115,6 @@ def _posted_new_session_target(
     if error is not None or project is None:
         return None, error or "invalid project"
     return _NewSessionTarget(project.repo_path, project, False, False), None
-
-
-def _posted_proposed_session_for_new_session(
-    request: HttpRequest, target: _NewSessionTarget
-) -> tuple[ProposedSession | None, str | None]:
-    raw_session_id = request.POST.get("proposed_session", "").strip()
-    if not raw_session_id:
-        return None, None
-    try:
-        session_id = int(raw_session_id)
-    except ValueError:
-        return None, "proposed session is required"
-    if session_id < 1 or session_id > common._MAX_BIGAUTOFIELD:
-        return None, "proposed session is required"
-    common._recover_stale_new_session_proposal_start_claims()
-    proposed_session = (
-        ProposedSession.objects.select_related(
-            "project",
-            "source_session",
-        )
-        .filter(
-            pk=session_id,
-            outcome_status=ProposedSession.OUTCOME_UNSET,
-        )
-        .first()
-    )
-    if proposed_session is None:
-        return None, "proposed session is required"
-    session_project = _project_for_proposed_session(proposed_session)
-    session_cwd = _target_cwd_for_proposed_session(proposed_session)
-    if session_project is not None and target.project is not None:
-        target_matches = target.project == session_project
-    else:
-        target_matches = bool(session_cwd) and target.cwd == session_cwd
-    if not target_matches:
-        return None, "proposed session does not match project"
-    return proposed_session, None
-
-
-def _claim_new_session_proposal_start(
-    *,
-    proposed_session: ProposedSession,
-    cookie_updates: dict[str, str],
-) -> HttpResponse | None:
-    claimed_at = timezone.now()
-    outcome_metadata = _proposal_outcome_metadata(
-        proposed_session,
-        {
-            "accepted_by": "user",
-            "resolved_by": "user",
-            "accepted_session_id": None,
-            "accepted_thread_id": "",
-            ProposedSession.ACCEPTED_SESSION_START_CLAIMED_AT_METADATA_KEY: (claimed_at.isoformat()),
-        },
-    )
-    applied = ProposedSession.objects.filter(
-        pk=proposed_session.pk,
-        outcome_status=ProposedSession.OUTCOME_UNSET,
-    ).update(
-        outcome_status=ProposedSession.OUTCOME_ACCEPTED,
-        accepted_session=None,
-        outcome_metadata=outcome_metadata,
-        updated_at=claimed_at,
-    )
-    if applied:
-        proposed_session.outcome_status = ProposedSession.OUTCOME_ACCEPTED
-        proposed_session.accepted_session = None
-        proposed_session.outcome_metadata = outcome_metadata
-        return None
-    response = redirect("inbox")
-    _apply_cookie_updates(response, cookie_updates)
-    return response
-
-
-def _reset_new_session_proposal_start_claim(proposed_session: ProposedSession) -> None:
-    claim_filter = common._new_session_proposal_start_claim_filter(proposed_session)
-    if claim_filter is None:
-        return
-    outcome_metadata = _proposal_outcome_metadata(
-        proposed_session,
-        {
-            "accepted_by": None,
-            "resolved_by": None,
-            "accepted_session_id": None,
-            "accepted_thread_id": None,
-            ProposedSession.ACCEPTED_SESSION_START_CLAIMED_AT_METADATA_KEY: None,
-        },
-    )
-    applied = ProposedSession.objects.filter(
-        pk=proposed_session.pk,
-        outcome_status=ProposedSession.OUTCOME_ACCEPTED,
-        accepted_session__isnull=True,
-        **claim_filter,
-    ).update(
-        outcome_status=ProposedSession.OUTCOME_UNSET,
-        accepted_session=None,
-        outcome_metadata=outcome_metadata,
-        updated_at=timezone.now(),
-    )
-    if not applied:
-        return
-    proposed_session.outcome_status = ProposedSession.OUTCOME_UNSET
-    proposed_session.accepted_session = None
-    proposed_session.outcome_metadata = outcome_metadata
-
-
-def _finish_new_session_proposal_start_claim(
-    proposed_session: ProposedSession | None,
-    session_metadata: SessionMetadata,
-) -> None:
-    if proposed_session is None:
-        return
-    claim_filter = common._new_session_proposal_start_claim_filter(proposed_session)
-    if claim_filter is None:
-        return
-    updates: dict[str, object] = {
-        "accepted_by": "user",
-        "resolved_by": "user",
-        "accepted_session_id": session_metadata.pk,
-        "accepted_thread_id": session_metadata.thread_id,
-        ProposedSession.ACCEPTED_SESSION_START_CLAIMED_AT_METADATA_KEY: None,
-    }
-    outcome_metadata = _proposal_outcome_metadata(proposed_session, updates)
-    applied = ProposedSession.objects.filter(
-        pk=proposed_session.pk,
-        outcome_status=ProposedSession.OUTCOME_ACCEPTED,
-        accepted_session__isnull=True,
-        **claim_filter,
-    ).update(
-        accepted_session=session_metadata,
-        outcome_metadata=outcome_metadata,
-        updated_at=timezone.now(),
-    )
-    if not applied:
-        return
-    proposed_session.accepted_session = session_metadata
-    proposed_session.outcome_metadata = outcome_metadata
 
 
 def _posted_bool_override(raw: str | None, *, default: bool, error: str) -> tuple[bool, str | None]:
@@ -376,49 +193,6 @@ def _posted_model_settings_override(
     return default._replace(model=model, reasoning_effort=effort), None
 
 
-def _proposed_session_for_new_session_page(
-    request: HttpRequest,
-    *,
-    repo_set: set[str],
-) -> ProposedSession | None:
-    raw_session_id = request.GET.get("proposed_session", "").strip()
-    if not raw_session_id:
-        return None
-    try:
-        session_id = int(raw_session_id)
-    except ValueError as exc:
-        raise Http404("proposed session not found") from exc
-    if session_id < 1 or session_id > common._MAX_BIGAUTOFIELD:
-        raise Http404("proposed session not found")
-    common._recover_stale_new_session_proposal_start_claims()
-    proposed_session = (
-        ProposedSession.objects.select_related(
-            "project",
-            "source_session",
-        )
-        .filter(
-            pk=session_id,
-            outcome_status=ProposedSession.OUTCOME_UNSET,
-        )
-        .first()
-    )
-    target_cwd = _target_cwd_for_proposed_session(proposed_session)
-    if (
-        proposed_session is None
-        or not target_cwd
-        or (
-            target_cwd not in repo_set
-            and not _proposal_has_usable_stored_target(
-                proposed_session,
-                target_cwd,
-            )
-        )
-    ):
-        raise Http404("proposed session not found")
-    _attach_proposed_session_display_state([proposed_session])
-    return proposed_session
-
-
 def _prefill_project_for_new_session_page(
     request: HttpRequest, projects: list[Project], *, repo_set: set[str]
 ) -> Project | None:
@@ -454,18 +228,6 @@ def _render_new_session_page(request: HttpRequest) -> HttpResponse:
     reconciliation.reconcile_dead_if_due()
     repos = [str(p) for p in repos_module.discover_repos()]
     repo_set = set(repos)
-    proposed_session = _proposed_session_for_new_session_page(request, repo_set=repo_set)
-    proposed_session_cwd = _target_cwd_for_proposed_session(proposed_session)
-    if (
-        proposed_session_cwd
-        and proposed_session_cwd not in repo_set
-        and _proposal_has_usable_stored_target(
-            proposed_session,
-            proposed_session_cwd,
-        )
-    ):
-        repos.append(proposed_session_cwd)
-        repo_set.add(proposed_session_cwd)
     models_data, resolved_settings = _cached_models_and_settings(request)
     current_settings = resolved_settings.values
     rendered_settings = _rendered_settings_with_guest_effort_default(
@@ -476,34 +238,24 @@ def _render_new_session_page(request: HttpRequest) -> HttpResponse:
     projects = list(Project.objects.all())
     current_project = _selected_project_for_settings(current_settings, projects)
     prefill_bare_repo_cwd = ""
-    if proposed_session is not None:
-        if _project_for_proposed_session(proposed_session) is None:
-            prefill_bare_repo_cwd = _target_cwd_for_proposed_session(proposed_session)
-            current_project = None
+    prefill_project = _prefill_project_for_new_session_page(request, projects, repo_set=repo_set)
+    if prefill_project is not None:
+        current_project = prefill_project
     else:
-        prefill_project = _prefill_project_for_new_session_page(request, projects, repo_set=repo_set)
-        if prefill_project is not None:
-            current_project = prefill_project
-        else:
-            prefill_bare_repo_cwd = _prefill_bare_repo_cwd_for_new_session_page(request, repo_set=repo_set)
-            if prefill_bare_repo_cwd:
-                current_project = None
+        prefill_bare_repo_cwd = _prefill_bare_repo_cwd_for_new_session_page(request, repo_set=repo_set)
+        if prefill_bare_repo_cwd:
+            current_project = None
     settings_context = common._settings_context(rendered_settings, models_data)
     new_session_context = _new_session_form_context(
         current_settings,
         current_project,
         settings_context["projects"],
-        initial_prompt=(
-            _proposed_session_prompt(proposed_session)
-            if proposed_session is not None
-            else request.GET.get("prompt", "")
-        ),
-        proposed_session=proposed_session,
+        initial_prompt=request.GET.get("prompt", ""),
         prefill_bare_repo_cwd=prefill_bare_repo_cwd,
         repos=repos,
     )
     btw = request.GET.get("btw", "")
-    if proposed_session is None and btw and "/" not in btw:
+    if btw and "/" not in btw:
         question = request.GET.get("question", "")
         new_session_context.update(
             btw=True,
@@ -573,11 +325,6 @@ def _post_new_session(request: HttpRequest) -> HttpResponse:
     target, target_error = _posted_new_session_target(request, projects)
     if target_error is not None or target is None:
         return HttpResponseBadRequest(target_error or "invalid project")
-    proposed_session, proposed_session_error = (
-        _posted_proposed_session_for_new_session(request, target)
-    )
-    if proposed_session_error is not None:
-        return HttpResponseBadRequest(proposed_session_error)
     cwd = target.cwd
     if not prompt and not has_input_images:
         return HttpResponseBadRequest("prompt is required")
@@ -588,10 +335,7 @@ def _post_new_session(request: HttpRequest) -> HttpResponse:
     # on the hot Start path.
     if target.requires_discovered_repo:
         allowed = {str(p) for p in repos_module.discover_repos()}
-        if cwd not in allowed and not _proposal_has_usable_stored_target(
-            proposed_session,
-            cwd,
-        ):
+        if cwd not in allowed:
             return HttpResponseBadRequest("cwd must be a discovered repository")
 
     # Re-reconcile the cookies against Codex's current model list before
@@ -634,10 +378,6 @@ def _post_new_session(request: HttpRequest) -> HttpResponse:
     )
     if auto_pr_error is not None:
         return HttpResponseBadRequest(auto_pr_error)
-    if proposed_session is not None and _proposal_has_explicit_auto_pr_setting(
-        proposed_session
-    ):
-        auto_pr_enabled = _auto_pr_enabled_for_proposed_session(proposed_session)
     web_search_mode, web_search_error = _posted_web_search_override(
         request.POST.get("web_search_mode"),
         default=settings.web_search_mode,
@@ -685,7 +425,6 @@ def _post_new_session(request: HttpRequest) -> HttpResponse:
             settings.hitch_extra_instructions,
             auto_pr_enabled=auto_pr_enabled,
             plan_mode=plan_mode,
-            pr_title=proposed_session.title if proposed_session is not None else "",
         ),
         "model": settings.model or None,
         "reasoning_effort": None if plan_mode else settings.reasoning_effort or None,
@@ -696,8 +435,6 @@ def _post_new_session(request: HttpRequest) -> HttpResponse:
         spawn_kwargs["input_image_paths"] = input_image_paths
     if web_search_mode:
         spawn_kwargs["web_search_mode"] = web_search_mode
-    if proposed_session is not None:
-        spawn_kwargs["thread_name"] = proposed_session.title
     if settings.enable_memories:
         spawn_kwargs["enable_memories"] = True
     if plan_mode:
@@ -706,41 +443,22 @@ def _post_new_session(request: HttpRequest) -> HttpResponse:
         spawn_kwargs["agent_kind"] = agent_tasks.PR_PUBLISH_AGENT_KIND
         spawn_kwargs["user_message_index"] = 0
     input_images_owned = False
-    proposal_claimed = False
-    if proposed_session is not None:
-        claim_response = _claim_new_session_proposal_start(
-            proposed_session=proposed_session,
-            cookie_updates=cookie_updates,
-        )
-        if claim_response is not None:
-            common._cleanup_saved_input_images(input_image_paths)
-            _cleanup_worktree_quietly(managed_worktree)
-            return claim_response
-        proposal_claimed = True
     try:
         instance = codex_pool.spawn_new_session(**spawn_kwargs)
         input_images_owned = True
     except Exception:
         if not input_images_owned:
             common._cleanup_saved_input_images(input_image_paths)
-        if proposal_claimed:
-            assert proposed_session is not None
-            _reset_new_session_proposal_start_claim(proposed_session)
         _cleanup_worktree_quietly(managed_worktree)
         raise
-    session_metadata = session_index.upsert_local_session(
+    session_index.upsert_local_session(
         thread_id=instance.thread_id,
         cwd=session_cwd,
         project=session_project,
         project_cleared=target.project_cleared,
-        name=proposed_session.title if proposed_session is not None else "",
         preview=prompt,
         auto_pr_enabled=auto_pr_enabled,
         codex_path=codex_pool.thread_path_for_instance(instance),
-    )
-    _finish_new_session_proposal_start_claim(
-        proposed_session,
-        session_metadata,
     )
     return _remember_repo_and_redirect(request, cookie_updates, cwd=cwd, thread_id=instance.thread_id)
 

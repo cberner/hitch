@@ -51,12 +51,11 @@ class HitchInstructionsTests(SimpleTestCase):
             with self.subTest(workflow=workflow):
                 text = hitch_instructions_for_turn(
                     None, auto_pr_enabled=auto_pr,
-                    plan_mode=plan, pr_title=" Proposed\nchange ",
+                    plan_mode=plan,
                 )
                 self.assertTrue(text.startswith(f"Hitch workflow for this turn: {workflow}."))
                 self.assertTrue(text.endswith(DEFAULT_HITCH_EXTRA_INSTRUCTIONS))
                 self.assertNotIn("Auto-QA", text)
-                self.assertEqual("Requested pull request title: Proposed change" in text, auto_pr and not plan)
 
     def test_override_replaces_defaults_and_empty_disables(self) -> None:
         custom = "Do my review. Preserve {literal braces}."

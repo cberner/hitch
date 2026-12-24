@@ -40,10 +40,8 @@ from hitch.main.models import (
     ApprovalRequest,
     CodexInstance,
     Project,
-    ProposedSession,
     SessionMetadata,
 )
-from hitch.main.proposals.proposed_sessions import _proposal_outcome_metadata
 from hitch.main.repos import git_common_dir as git_common_dir
 from hitch.main.repos import same_repo_or_worktree
 from hitch.main.runtime import (
@@ -73,9 +71,6 @@ from hitch.main.runtime.sdk_values import (
 )
 from hitch.main.sessions import session_index, stage_resolution, token_usage
 from hitch.main.sessions.hitch_instructions import DEFAULT_HITCH_EXTRA_INSTRUCTIONS
-from hitch.main.sessions.project_visibility import (
-    _filter_proposed_sessions_by_project_visibility,
-)
 from hitch.main.sessions.project_visibility import (
     _metadata_by_thread_id as _metadata_by_thread_id,
 )
@@ -119,7 +114,6 @@ from hitch.main.sessions.session_settings import (
     _resolved_settings,
     _selected_project_for_settings,
     _session_approval_mode_override,
-    _session_project_visibility_for_settings,
     _stored_settings,
     _supported_effort_values,
 )
@@ -137,7 +131,6 @@ from hitch.main.sessions.settings_cookies import (
     _LIVE_PENDING_APPROVAL_DECISIONS_BY_MODE,
     _SANDBOX_POLICY_OPTIONS,
     _WEB_SEARCH_MODE_OPTIONS,
-    SessionProjectVisibility,
     SettingsValues,
     _apply_cookie_updates,
     _option_label,
@@ -284,9 +277,6 @@ def _settings_context(
 ) -> dict[str, Any]:
     projects = list(Project.objects.all())
     current_project = _selected_project_for_settings(current_settings, projects)
-    project_visibility = _session_project_visibility_for_settings(
-        current_settings, projects
-    )
     return {
         **_model_effort_context(current_settings, models_data, preserve_current_choices=preserve_current_choices),
         "settings_url": reverse("update_settings"),
@@ -334,22 +324,7 @@ def _settings_context(
         "project_auto_pr_follow_global": Project.AUTO_PR_FOLLOW_GLOBAL,
         "project_auto_pr_on": Project.AUTO_PR_ON,
         "project_auto_pr_off": Project.AUTO_PR_OFF,
-        "inbox_count": _proposed_session_inbox_count(project_visibility),
     }
-
-def _proposed_session_inbox_queryset(
-    project_visibility: SessionProjectVisibility,
-) -> QuerySet[ProposedSession]:
-    _recover_stale_new_session_proposal_start_claims()
-    inbox = ProposedSession.objects.filter(
-        outcome_status=ProposedSession.OUTCOME_UNSET,
-    )
-    return _filter_proposed_sessions_by_project_visibility(inbox, project_visibility)
-
-def _proposed_session_inbox_count(
-    project_visibility: SessionProjectVisibility,
-) -> int:
-    return _proposed_session_inbox_queryset(project_visibility).count()
 
 def _all_threads(codex: Codex, *, archived: bool = False) -> list[Any]:
     """Return every thread from Codex's paginated thread list."""
@@ -1669,96 +1644,6 @@ def _posted_project(raw: str | None) -> tuple[Project | None, str | None]:
     if project is None:
         return None, "invalid project"
     return project, None
-
-def _new_session_proposal_start_claim_filter(
-    proposed_session: ProposedSession,
-) -> dict[str, object] | None:
-    metadata = (
-        proposed_session.outcome_metadata
-        if isinstance(proposed_session.outcome_metadata, dict)
-        else {}
-    )
-    claim_key = ProposedSession.ACCEPTED_SESSION_START_CLAIMED_AT_METADATA_KEY
-    claim_value = metadata.get(claim_key)
-    if claim_value is None:
-        return None
-    return {f"outcome_metadata__{claim_key}": claim_value}
-
-def _recover_stale_new_session_proposal_start_claims() -> None:
-    claim_key = ProposedSession.ACCEPTED_SESSION_START_CLAIMED_AT_METADATA_KEY
-    claim_lookup = f"outcome_metadata__{claim_key}__isnull"
-    now = timezone.now()
-    claimed_proposals = ProposedSession.objects.filter(
-        outcome_status=ProposedSession.OUTCOME_ACCEPTED,
-        accepted_session__isnull=True,
-        **{claim_lookup: False},
-    ).only("pk", "outcome_metadata")
-    for proposed_session in claimed_proposals:
-        claim_filter = _new_session_proposal_start_claim_filter(proposed_session)
-        if claim_filter is None:
-            continue
-        if ProposedSession.accepted_session_start_claim_is_active(
-            proposed_session.outcome_metadata, now=now
-        ):
-            continue
-        outcome_metadata = _proposal_outcome_metadata(
-            proposed_session,
-            {
-                "accepted_by": None,
-                "resolved_by": None,
-                "accepted_session_id": None,
-                "accepted_thread_id": None,
-                claim_key: None,
-            },
-        )
-        ProposedSession.objects.filter(
-            pk=proposed_session.pk,
-            outcome_status=ProposedSession.OUTCOME_ACCEPTED,
-            accepted_session__isnull=True,
-            **claim_filter,
-        ).update(
-            outcome_status=ProposedSession.OUTCOME_UNSET,
-            accepted_session=None,
-            outcome_metadata=outcome_metadata,
-            updated_at=now,
-        )
-
-def _proposed_session_thread_title(proposed_session: ProposedSession) -> str:
-    return proposed_session.title.strip()[:_NAME_MAX_LEN].rstrip()
-
-def _apply_proposed_session_title_to_session_metadata(
-    proposed_session: ProposedSession,
-    session_metadata: SessionMetadata,
-) -> None:
-    title = _proposed_session_thread_title(proposed_session)
-    if not title:
-        return
-    session_index.update_cached_name(session_metadata.thread_id, title)
-
-def _rename_codex_thread_from_proposal(
-    *,
-    proposed_session: ProposedSession,
-    session_metadata: SessionMetadata,
-    settings: SettingsValues,
-) -> bool:
-    title = _proposed_session_thread_title(proposed_session)
-    if not title:
-        return False
-    try:
-        with app_server_pool.borrow_codex(
-            Codex, enable_memories=settings.enable_memories
-        ) as codex:
-            codex._client.thread_set_name(session_metadata.thread_id, title)
-    except Exception:
-        logger.exception(
-            "failed to rename accepted proposed session thread %s",
-            session_metadata.thread_id,
-        )
-        return False
-    _apply_proposed_session_title_to_session_metadata(
-        proposed_session, session_metadata
-    )
-    return True
 
 def _posted_input_image_uploads(request: HttpRequest) -> list[UploadedFile]:
     return [

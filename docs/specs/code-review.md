@@ -87,7 +87,7 @@ and their optional delegation through Codex's native subagents.
 
 ## 4. Success Criteria
 
-- `REVIEW-accept-native-configuration`: New, resumed, and proposal-created
+- `REVIEW-accept-native-configuration`: New and resumed
   coding workers start without Hitch reviewer-role or
   multi-agent feature overrides.
 - `REVIEW-accept-native`: Delegating review uses Codex's native `spawn_agent`

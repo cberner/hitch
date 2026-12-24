@@ -29,7 +29,6 @@ from hitch.main.models import (
     ArchivedSessionTokenUsage,
     CodexInstance,
     Project,
-    ProposedSession,
     SessionIndexSyncState,
     SessionMetadata,
     SessionPullRequest,
@@ -668,11 +667,7 @@ class IndexViewTests(TestCase):
             events_path="/dev/null",
             status=CodexInstance.STATUS_COMPLETED,
         )
-        ProposedSession.objects.create(
-            title="Accepted proposal",
-            accepted_session=metadata,
-            outcome_status=ProposedSession.OUTCOME_ACCEPTED,
-        )
+        SessionMetadata.objects.filter(pk=metadata.pk).update(promoted=True)
 
         response = self.client.get(reverse("index"))
 

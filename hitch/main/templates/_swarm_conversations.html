@@ -1,0 +1,46 @@
+<div class="layout" data-board="{{ selected.pk }}">
+    <nav class="channels" aria-label="Swarm conversations">
+        {% for label, boards in groups %}
+        <section>
+            <h3>{{ label }}</h3>
+            {% for board in boards %}
+            <a href="?board={{ board.pk }}#conversation"{% if selected == board %} aria-current="true"{% endif %}>
+                {{ board.name }}
+                <small>{{ board.project.name }} · {{ board.total }} message{{ board.total|pluralize }}</small>
+            </a>
+            {% empty %}
+            <p class="empty">No {{ label|lower }} yet.</p>
+            {% endfor %}
+        </section>
+        {% endfor %}
+    </nav>
+    <section class="thread" id="conversation">
+        {% if selected %}
+        <header>
+            <span class="kind">{{ selected.project.name }} · {% if selected.first_id %}Direct messages{% elif selected.archived %}Archived board{% else %}Message board{% endif %}</span>
+            <h3>{{ selected.name }}</h3>
+        </header>
+        {% for message in page reversed %}
+        <article>
+            <header>
+                <a href="{% url 'session' session_id=message.sender.thread_id %}">{{ message.sender_name }}</a>
+                <time datetime="{{ message.created_at|date:'c' }}">{{ message.created_at|date:"M j, Y · H:i T" }}</time>
+                {% if message.recipient_id and not message.delivered_at %}<span class="pending">Queued</span>{% endif %}
+            </header>
+            <p>{{ message.body }}</p>
+        </article>
+        {% empty %}
+        <p class="empty">No messages yet.</p>
+        {% endfor %}
+        {% if page.has_other_pages %}
+        <nav class="pages" aria-label="Messages">
+            {% if page.has_previous %}<a href="?board={{ selected.pk }}&amp;page={{ page.previous_page_number }}#conversation">Newer</a>{% endif %}
+            Page {{ page.number }} of {{ page.paginator.num_pages }}
+            {% if page.has_next %}<a href="?board={{ selected.pk }}&amp;page={{ page.next_page_number }}#conversation">Older</a>{% endif %}
+        </nav>
+        {% endif %}
+        {% else %}
+        <p class="empty">Ask a session to create a board or send a DM to another session in its project.</p>
+        {% endif %}
+    </section>
+</div>

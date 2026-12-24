@@ -21,6 +21,5 @@ archive state and checkout protections. Native Codex subagents remain excluded
 from the main session list and available through the Agent picker. Retired
 threads follow the ordinary archived-session checkout retention policy.
 
-Ordinary coding-session proposals remain supported by the
-[Inbox spec](inbox.md). Codex's own in-session goal events remain part of the
+[Swarm](swarm.md) replaces the proposal workflow. Codex's own in-session goal events remain part of the
 [session transcript](session-transcript.md).

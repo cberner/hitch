@@ -16,12 +16,10 @@ losing the answer.
 
 from __future__ import annotations
 
-from datetime import UTC, datetime, timedelta
 from typing import ClassVar, override
 
 from django.conf import settings
 from django.db import models
-from django.utils.dateparse import parse_datetime
 
 
 class Project(models.Model):
@@ -55,108 +53,6 @@ class Project(models.Model):
     @override
     def __str__(self) -> str:
         return self.name
-
-
-class ProposedSession(models.Model):
-    """A project-scoped session proposal awaiting user acceptance."""
-
-    CONFIDENCE_MEDIUM = "medium"
-    CONFIDENCE_HIGH = "high"
-    CONFIDENCE_VERY_HIGH = "very_high"
-    CONFIDENCE_CHOICES: ClassVar[tuple[tuple[str, str], ...]] = (
-        (CONFIDENCE_MEDIUM, "Medium"),
-        (CONFIDENCE_HIGH, "High"),
-        (CONFIDENCE_VERY_HIGH, "Very high"),
-    )
-
-    ACCEPTED_SESSION_START_CLAIMED_AT_METADATA_KEY = "accepted_session_start_claimed_at"
-    ACCEPTED_SESSION_START_CLAIM_TTL = timedelta(minutes=30)
-    ACCEPTED_SESSION_START_CLAIM_CLOCK_SKEW = timedelta(minutes=1)
-
-    OUTCOME_UNSET = ""
-    OUTCOME_ACCEPTED = "accepted"
-    OUTCOME_REJECTED = "rejected"
-    OUTCOME_DISMISSED = "dismissed"
-
-    OUTCOME_CHOICES: ClassVar[tuple[tuple[str, str], ...]] = (
-        (OUTCOME_UNSET, "Not set"),
-        (OUTCOME_ACCEPTED, "Accepted"),
-        (OUTCOME_REJECTED, "Rejected"),
-        (OUTCOME_DISMISSED, "Dismissed"),
-    )
-
-    project = models.ForeignKey(
-        Project,
-        on_delete=models.CASCADE,
-        related_name="proposed_sessions",
-        null=True,
-        blank=True,
-    )
-    title = models.CharField(max_length=200)
-    summary = models.TextField(blank=True, default="")
-    prompt = models.TextField(blank=True, default="")
-    confidence = models.CharField(
-        max_length=32,
-        choices=CONFIDENCE_CHOICES,
-        default=CONFIDENCE_MEDIUM,
-    )
-    relevant_files = models.JSONField(default=list, blank=True)
-    source_session = models.ForeignKey(
-        "SessionMetadata",
-        null=True,
-        blank=True,
-        on_delete=models.SET_NULL,
-        related_name="created_proposals",
-    )
-    accepted_session = models.ForeignKey(
-        "SessionMetadata",
-        null=True,
-        blank=True,
-        on_delete=models.SET_NULL,
-        related_name="accepted_proposals",
-    )
-    outcome_status = models.CharField(
-        max_length=32,
-        choices=OUTCOME_CHOICES,
-        blank=True,
-        default=OUTCOME_UNSET,
-    )
-    outcome_notes = models.TextField(blank=True, default="")
-    outcome_metadata = models.JSONField(default=dict, blank=True)
-    created_at = models.DateTimeField(auto_now_add=True)
-    updated_at = models.DateTimeField(auto_now=True)
-
-    class Meta:
-        ordering = ["created_at", "id"]
-        indexes = [
-            models.Index(fields=["project", "created_at"]),
-            models.Index(fields=["outcome_status", "created_at"]),
-        ]
-
-    @override
-    def __str__(self) -> str:
-        return self.title
-
-    @classmethod
-    def accepted_session_start_claim_is_active(
-        cls, metadata: object, *, now: datetime
-    ) -> bool:
-        if not isinstance(metadata, dict):
-            return False
-        raw_claimed_at = metadata.get(cls.ACCEPTED_SESSION_START_CLAIMED_AT_METADATA_KEY)
-        if not isinstance(raw_claimed_at, str):
-            return False
-        claimed_at = parse_datetime(raw_claimed_at)
-        if claimed_at is None:
-            return False
-        if claimed_at.tzinfo is None:
-            claimed_at = claimed_at.replace(tzinfo=UTC)
-        age = now - claimed_at
-        return (
-            -cls.ACCEPTED_SESSION_START_CLAIM_CLOCK_SKEW
-            <= age
-            <= cls.ACCEPTED_SESSION_START_CLAIM_TTL
-        )
 
 
 class RecentPrompt(models.Model):
@@ -198,6 +94,7 @@ class SessionMetadata(models.Model):
     archive_local_only = models.BooleanField(default=False)
     codex_archived_at = models.DateTimeField(null=True, blank=True, db_index=True)
     codex_path = models.CharField(max_length=4096, blank=True, default="")
+    promoted = models.BooleanField(default=False)
     codex_thread_source = models.CharField(max_length=64, blank=True, default="")
     codex_last_synced_at = models.DateTimeField(null=True, blank=True, db_index=True)
     usage_last_checked_at = models.DateTimeField(null=True, blank=True, db_index=True)
@@ -578,3 +475,54 @@ class GlobalSettings(models.Model):
     @override
     def __str__(self) -> str:
         return "GlobalSettings"
+
+
+class SwarmBoard(models.Model):
+    project = models.ForeignKey(Project, on_delete=models.CASCADE)
+    name = models.CharField(max_length=410)
+    archived = models.BooleanField(default=False)
+    # A DM is a private board keyed by the ordered pair of session IDs.
+    first = models.ForeignKey(SessionMetadata, null=True, on_delete=models.CASCADE, related_name="+")
+    second = models.ForeignKey(SessionMetadata, null=True, on_delete=models.CASCADE, related_name="+")
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["project", "first", "second"], name="swarm_dm_pair"),
+            models.CheckConstraint(
+                condition=(
+                    models.Q(first__isnull=True, second__isnull=True)
+                    | models.Q(first__isnull=False, second__isnull=False, first__lt=models.F("second"), archived=False)
+                ),
+                name="swarm_board_or_pair",
+            ),
+            models.UniqueConstraint(
+                fields=["project", "name"], condition=models.Q(first__isnull=True, archived=False),
+                name="swarm_active_board_name",
+            ),
+        ]
+
+    @override
+    def __str__(self) -> str:
+        return self.name
+
+
+class SwarmMessage(models.Model):
+    board = models.ForeignKey(SwarmBoard, on_delete=models.CASCADE, related_name="messages")
+    sender = models.ForeignKey(SessionMetadata, on_delete=models.CASCADE, related_name="+")
+    sender_name = models.CharField(max_length=200)
+    body = models.TextField()
+    created_at = models.DateTimeField(auto_now_add=True)
+    recipient = models.ForeignKey(SessionMetadata, null=True, on_delete=models.CASCADE, related_name="+")
+    delivered_at = models.DateTimeField(null=True)
+
+    class Meta:
+        indexes = [
+            models.Index(fields=["recipient", "id"], condition=models.Q(
+                recipient__isnull=False, delivered_at__isnull=True,
+            ), name="swarm_pending_dm"),
+        ]
+
+    @override
+    def __str__(self) -> str:
+        return f"SwarmMessage(board={self.board_id}, sender={self.sender_id})"

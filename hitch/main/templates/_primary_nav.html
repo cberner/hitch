@@ -12,12 +12,7 @@
                 <span aria-hidden="true">+</span>
             </a>
         </span>
-        <a class="primary-nav-with-badge" href="{% url 'inbox' %}"{% if current_route == "inbox" %} aria-current="page"{% endif %}>
-            <span>inbox</span>
-            {% if inbox_count %}<span class="primary-nav-badge" aria-label="{{ inbox_count }} inbox message{{ inbox_count|pluralize }}">{{ inbox_count }}</span>{% endif %}
-        </a>
-        {% if current_project %}
-        {% endif %}
+        <a href="{% url 'swarm' %}"{% if current_route == "swarm" %} aria-current="page"{% endif %}>swarm</a>
         <a href="{{ settings_url }}{% if current_route != 'update_settings' %}?next={{ request.get_full_path|urlencode }}{% endif %}"{% if current_route == "update_settings" %} aria-current="page"{% endif %}>settings</a>
         <a class="primary-nav-account"
            href="{% url 'profile' %}"

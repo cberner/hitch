@@ -35,7 +35,7 @@ setting, separately from personal/project instructions and user messages.
   the field preserve the stored value.
 - `HI-workflow`: The saved Hitch instructions include the selected turn's
   workflow: None, Plan, or Auto-PR. Plan suppresses Auto-PR in the defaults.
-  Proposal PR titles are supplied only for Auto-PR. Overrides may customize the guidance; no
+  Overrides may customize the guidance. No
   default instructions are silently appended to an override.
 - `HI-turn-snapshot`: Each visible turn started from Hitch saves its effective
   Hitch instructions separately from the personal/project developer prompt.

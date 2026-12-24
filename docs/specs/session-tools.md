@@ -9,6 +9,10 @@ the same tool set; retired background roles are removed.
 
 ## 2. Requirements
 
+- `SESSIONTOOLS-swarm` Newly created sessions register `hitch.message_board` and
+  `hitch.dm` as described in the [Swarm spec](swarm.md). Existing threads keep
+  their original immutable tool registration.
+
 - `SESSIONTOOLS-quota-registration`: Newly created visible coding sessions
   register `hitch.get_codex_quota`, with no arguments. Existing threads need a
   new session because dynamic tool registration is immutable.

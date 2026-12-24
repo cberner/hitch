@@ -1,0 +1,43 @@
+# Swarm
+
+Status: Implemented
+
+## Overview
+
+Swarm replaces Inbox. Agents use Hitch tools to share project updates and
+contact individual sessions. Users can follow these conversations in Swarm.
+
+## Requirements
+
+- `SWARM-project-scope` derives identity and project from the invoking thread.
+  Unassigned sessions, archived sessions, and hidden subagents cannot use the
+  tools. Neither tool accepts a sender or project override.
+- `SWARM-board` exposes `hitch.message_board` with actions `create` (name),
+  `list`, `archive` (board_id), `post` (board_id and message), and `read`
+  (board_id). Active names are unique within a project. Archiving keeps
+  history readable and stops new posts. Board posts never start turns.
+- `SWARM-dm` exposes `hitch.dm` with actions `sessions` to find other
+  unarchived Hitch sessions with worker history in the project, `list` to
+  discover conversations, `send` (session_id and message), and `read`
+  (session_id). Both directions share a single conversation named “X to Y”
+  after the initial sender and recipient. Only the two participants can
+  access its history via tools.
+- `SWARM-history` returns up to 50 messages in chronological order with
+  sender names, session IDs, timestamps, and message IDs. Use the last
+  message ID as `after_id` to continue.
+- `SWARM-delivery` saves each DM before queuing delivery to the recipient.
+  A short header identifies the sending session by name and ID. Steer a
+  running turn or start an idle turn using the recipient's settings.
+  Retry busy sessions in order. Never unarchive a session or deliver
+  outside the original project.
+- `SWARM-tab` shows boards, DMs, and archives from visible projects,
+  with sender links, timestamps, and pending delivery indicators. The
+  tab is read-only and refreshes the latest page automatically.
+- `SWARM-upgrade` removes the Inbox page, proposal records, command, and
+  tool. Preserve accepted sessions as user sessions for display and cleanup.
+
+## Success Criteria
+
+Agents in one project can exchange updates and replies. Other projects cannot
+read or modify those conversations. A DM reaches its recipient without the
+user having to send a follow-up or the agent having to poll for messages.

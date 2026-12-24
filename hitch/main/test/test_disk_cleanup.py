@@ -19,7 +19,6 @@ from hitch.main import checkouts
 from hitch.main.models import (
     CodexInstance,
     GlobalSettings,
-    ProposedSession,
     SessionMetadata,
     SessionPullRequest,
 )
@@ -30,7 +29,7 @@ from hitch.main.sessions import checkout_protection
 class DiskCleanupTests(TestCase):
     def test_rechecks_protections_after_worktree_size_scan(self) -> None:
         for protection in (
-            "unarchived", "worker", "watch", "terminal", "proposal", "alias", "watch_alias",
+            "unarchived", "worker", "watch", "terminal", "alias", "watch_alias",
             "descendant", "watch_descendant",
         ):
             with self.subTest(protection=protection), tempfile.TemporaryDirectory() as raw:
@@ -58,8 +57,6 @@ class DiskCleanupTests(TestCase):
                         SessionPullRequest.objects.create(
                             thread_id=protection, cwd=cwd, state={"watch_terminal_pending": True},
                         )
-                    elif protection == "proposal":
-                        ProposedSession.objects.create(source_session=metadata)
                     else:
                         if "descendant" in protection:
                             alias = Path(cwd) / "src"
@@ -99,7 +96,7 @@ class DiskCleanupTests(TestCase):
                     self.assertIn(f"{prefix}_updated_idx", plan)
 
     def test_descendant_sessions_protect_the_root_and_old_archives_remove_the_root(self) -> None:
-        for protection in ("visible", "worker", "watch", "terminal", "proposal", "none"):
+        for protection in ("visible", "worker", "watch", "terminal", "none"):
             with self.subTest(protection=protection), tempfile.TemporaryDirectory() as raw:
                 root = Path(raw)
                 timestamp = (timezone.now() - timedelta(hours=2)).strftime("%Y%m%d%H%M%S")
@@ -118,8 +115,6 @@ class DiskCleanupTests(TestCase):
                 elif protection in {"watch", "terminal"}:
                     key = "watch_active" if protection == "watch" else "watch_terminal_pending"
                     SessionPullRequest.objects.create(thread_id=metadata.thread_id, cwd=str(cwd), state={key: True})
-                elif protection == "proposal":
-                    ProposedSession.objects.create(source_session=metadata)
                 with patch.object(disk_cleanup, "cleanup_managed_worktree_path", return_value=True) as remove:
                     cleaned = self._run_cleanup(root=root, sizes=[500, 400], mock_cleanup=remove)
                 self.assertEqual(cleaned, int(protection == "none"))
@@ -301,39 +296,6 @@ class DiskCleanupTests(TestCase):
             [system_path, pr_path],
         )
 
-    def test_pending_proposal_candidate_worktree_is_preserved(self) -> None:
-        with (
-            tempfile.TemporaryDirectory() as raw,
-            patch(
-                "hitch.main.runtime.disk_cleanup.cleanup_managed_worktree_path",
-                return_value=True,
-            ) as mock_cleanup,
-        ):
-            root = Path(raw)
-            pending_path = self._managed_path(root, "pending")
-            old_path = self._managed_path(root, "old")
-            pending = self._session(
-                thread_id="pending",
-                cwd=pending_path,
-                hidden_system=True,
-            )
-            ProposedSession.objects.create(title="Pending", source_session=pending)
-            self._session(
-                thread_id="old",
-                cwd=old_path,
-                archived=True,
-                archived_at=timezone.now() - checkout_protection.ARCHIVED_USER_SESSION_MIN_AGE,
-            )
-
-            cleaned = self._run_cleanup(
-                root=root,
-                sizes=[300, 150],
-                mock_cleanup=mock_cleanup,
-            )
-
-        self.assertEqual(cleaned, 1)
-        mock_cleanup.assert_called_once_with(old_path)
-
     def test_accepted_candidate_worktree_is_preserved(self) -> None:
         with (
             tempfile.TemporaryDirectory() as raw,
@@ -358,11 +320,7 @@ class DiskCleanupTests(TestCase):
                 events_path="/dev/null",
                 status=CodexInstance.STATUS_COMPLETED,
             )
-            ProposedSession.objects.create(
-                title="Accepted legacy proposal",
-                accepted_session=promoted,
-                outcome_status=ProposedSession.OUTCOME_ACCEPTED,
-            )
+            SessionMetadata.objects.filter(pk=promoted.pk).update(promoted=True)
             self._session(
                 thread_id="old",
                 cwd=old_path,

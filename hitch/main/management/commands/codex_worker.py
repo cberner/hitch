@@ -481,7 +481,6 @@ def _run_turn(
     os.environ["HITCH_PROJECT_DIR"] = str(project_dir)
     os.environ["HITCH_MANAGE_PY"] = str(manage_py)
     os.environ["HITCH_MANAGE_COMMAND"] = "uv"
-    os.environ["HITCH_PROPOSE_SESSION_COMMAND"] = "uv"
     config = app_server_config(
         enable_memories=enable_memories,
         enable_user_input=True,

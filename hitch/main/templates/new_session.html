@@ -328,7 +328,6 @@
             <form class="new-session-form" method="post" action="{{ new_session_url }}" enctype="multipart/form-data" data-new-session-form>
                 {% csrf_token %}
                 <input type="hidden" name="plan_mode" value="" data-plan-mode-input>
-                <input type="hidden" name="proposed_session" value="{{ initial_proposed_session_id }}">
                 <input type="hidden" name="rendered_model" value="{{ current_model }}">
                 <input type="hidden" name="rendered_reasoning_effort" value="{{ current_effort }}">
                 <div class="new-session-field">

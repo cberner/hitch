@@ -1743,11 +1743,17 @@ class RemoveRetiredAutomationMigrationTests(TransactionTestCase):
         pending = proposal_model.objects.create(
             title="Follow-up", source_session=metadata_model.objects.get(thread_id="ordinary")
         )
-        apps = self._migrate(leaf).loader.project_state(leaf).apps
-        metadata_model = apps.get_model("main", "SessionMetadata")
+        retired = [("main", "0086_remove_retired_automation")]
+        apps = self._migrate(retired).loader.project_state(retired).apps
         proposal_model = apps.get_model("main", "ProposedSession")
         self.assertFalse(proposal_model.objects.filter(pk=notice.pk).exists())
         self.assertEqual(proposal_model.objects.filter(pk__in=[proposal.pk, pending.pk]).count(), 2)
+        apps = self._migrate(leaf).loader.project_state(leaf).apps
+        metadata_model = apps.get_model("main", "SessionMetadata")
+        with self.assertRaises(LookupError):
+            apps.get_model("main", "ProposedSession")
+        self.assertTrue(metadata_model.objects.get(thread_id="accepted").promoted)
+        self.assertFalse(metadata_model.objects.get(thread_id="native").promoted)
         self.assertFalse(apps.get_model("main", "ApprovalRequest").objects.exists())
         self.assertEqual(apps.get_model("main", "CodexInstance").objects.count(), 2)
         for name in ("SystemWorkflow", "SystemAgentRun"):
