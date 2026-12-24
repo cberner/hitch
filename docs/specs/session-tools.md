@@ -1,6 +1,6 @@
 # Session Tools Spec
 
-Status: Draft
+Status: Implemented
 
 ## 1. Overview
 
@@ -30,14 +30,35 @@ the same tool set; retired background roles are removed.
   quota during work governed by a user's quota threshold and stop when that
   threshold is reached. A failed check leaves quota unknown. This is a polling
   tool, not an automatic hard cap on usage between checks.
-- `SESSIONTOOLS-rename-registration`: Newly created visible coding sessions
-  register `hitch.rename_session`. Dynamic
-  tool registration is immutable, so sessions created before the tool was
-  available require a new session to use it.
-- `SESSIONTOOLS-rename-current`: The tool renames only the invoking session. Its
-  input does not accept a session or thread identifier.
-- `SESSIONTOOLS-rename-input`: The tool requires one `name` string, trims outer
-  whitespace, rejects an empty result, and limits names to 200 characters.
+- `SESSIONTOOLS-session` New coding sessions register `hitch.session` with
+  `list`, `read`, `get_worktree`, and `rename` actions. Older threads retain
+  their standalone `hitch.rename_session` registration and can still rename.
+- `SESSIONTOOLS-scope` Inspection requires an unarchived caller assigned to a
+  project on the calling host. Only visible sessions in that project across
+  all hosts are eligible. Exclude archived sessions and hidden subagents.
+  Resolve the project and host from Hitch metadata. Never accept a host, path,
+  project or caller override from an agent.
+- `SESSIONTOOLS-list` List session IDs, names and hosts in most recently
+  updated order. Include the caller and identify it by `current_session_id`.
+  Discovery uses the shared index even when a host is offline.
+- `SESSIONTOOLS-read` Read the persisted conversation for `session_id`
+  (defaulting to the caller) in chronological order. Include user messages,
+  agent replies and plans. Omit raw tool output, reasoning and instructions.
+  Use image placeholders.
+- `SESSIONTOOLS-pages` For list and read, `offset` counts from zero or from
+  the end if negative. `limit` selects up to 100 results. Pass the fields of
+  `next` with the same action and target to continue until it is null.
+  Long messages and patches can span pages using `char_offset`.
+- `SESSIONTOOLS-worktree` Inspect the selected session's checkout on its owner.
+  Return branch, HEAD, base, commit history with patches, and separate staged,
+  unstaged and nonignored untracked changes. Show commits since the default
+  branch merge base or all local history if there is no base or `all_commits`
+  is true. Use the session diff's per-file preview limits and notices for
+  large, binary or symlinked untracked files. Never change either checkout.
+- `SESSIONTOOLS-rename-current` Rename only the invoking session, even when
+  unassigned. Reject target IDs.
+- `SESSIONTOOLS-rename-input` Require a `name` string, trim outer whitespace,
+  reject an empty result and limit names to 200 characters.
 - `SESSIONTOOLS-rename-persistence`: A successful call persists the name through
   Codex and then updates Hitch's cached session-list title.
 - `SESSIONTOOLS-rename-failure`: If Codex rejects the rename because the thread
@@ -49,7 +70,7 @@ the same tool set; retired background roles are removed.
 - `SESSIONTOOLS-quota-success`: Consecutive calls issue separate backend
   requests and reflect changed quota even when Hitch has cached a different
   value. A subsequent failed fetch returns an error without the earlier quota.
-- `SESSIONTOOLS-rename-success`: Calling `hitch.rename_session` with a valid
-  name changes the invoking session's persisted and cached names.
+- `SESSIONTOOLS-rename-success`: Calling `hitch.session` with `action=rename`
+  and a valid name changes the invoking session's persisted and cached names.
 - `SESSIONTOOLS-rename-validation`: Invalid names fail without attempting a
   rename.

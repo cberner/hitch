@@ -1,4 +1,5 @@
 import json
+import os
 import sqlite3
 import threading
 import time
@@ -8,13 +9,21 @@ from typing import override
 from unittest.mock import patch
 
 from django.core.exceptions import ImproperlyConfigured
-from django.test import RequestFactory, TestCase, TransactionTestCase, override_settings
+from django.test import LiveServerTestCase, RequestFactory, TestCase, TransactionTestCase, override_settings
 from django.utils import timezone
 
 from hitch.main.management.commands import hitch_daemon
 from hitch.main.models import ApprovalRequest, CodexInstance, Project, SessionMetadata
 from hitch.main.remote_db.base import RemoteConnection, RemoteCursor
-from hitch.main.runtime import app_server_pool, codex_events, daemon_state, host_refresh, reconciliation, routing
+from hitch.main.runtime import (
+    app_server_pool,
+    codex_events,
+    daemon_client,
+    daemon_state,
+    host_refresh,
+    reconciliation,
+    routing,
+)
 from hitch.main.sessions import session_index, session_stage_refresh, token_usage, turn_startup
 from hitch.main.sessions.session_metadata_display import _session_row_for_metadata
 from hitch.main.test.support import _make_project
@@ -93,7 +102,7 @@ class DaemonTests(TransactionTestCase):
                 HTTP_X_HITCH_HOST="b", HTTP_AUTHORIZATION=f"Bearer {_KEY}",
             ).content
 
-        for operation in ("state", "poll", "reply"):
+        for operation in ("state", "poll", "reply", "session"):
             self.assertEqual(self.client.post(f"/_hitch/daemon/{operation}/").status_code, 403)
         with patch("hitch.main.remote_db.base.post", side_effect=send):
             conn = RemoteConnection()
@@ -121,6 +130,37 @@ class DaemonTests(TransactionTestCase):
                     conn.commit()
                 cursor.execute("SELECT prompt FROM main_recentprompt")
                 self.assertEqual(cursor.fetchall(), [["commit"]])
+
+
+@override_settings(HITCH_HOSTS=["a", "b", "c"], HITCH_HOST_ID="a", HITCH_DAEMONS={"b": _KEY, "c": "y" * 48})
+class SessionRoutingTests(LiveServerTestCase):
+    def test_only_the_selected_host_can_reply_to_a_worker(self) -> None:
+        project = _make_project()
+        SessionMetadata.objects.create(thread_id="caller", project=project)
+        SessionMetadata.all_hosts.create(thread_id="target", project=project, host_id="b")
+        body = json.dumps({"caller": "caller", "args": {"action": "read", "session_id": "target"}}).encode()
+        with (
+            patch.dict(os.environ, HITCH_BIND=self.live_server_url.removeprefix("http://")),
+            patch.dict(routing._seen, {"b": time.monotonic()}),
+            ThreadPoolExecutor(max_workers=1) as pool,
+        ):
+            response = pool.submit(daemon_client.post, "session", body)
+            header, _, payload = routing._poll("b").partition(b"\n")
+            info = json.loads(header)
+            self.assertEqual(info["session_caller_host"], "a")
+            self.assertEqual(payload, body)
+            reply = json.dumps({"id": info["id"], "done": True}).encode()
+            for host, key, status in (("c", "y" * 48, 410), ("b", _KEY, 200)):
+                result = self.client.post(
+                    "/_hitch/daemon/reply/", reply + b"\n" + json.dumps({"host": host}).encode(),
+                    content_type="application/octet-stream",
+                    HTTP_X_HITCH_HOST=host, HTTP_AUTHORIZATION=f"Bearer {key}",
+                )
+                self.assertEqual(result.status_code, status)
+            data = response.result(timeout=2)
+            pool.submit(lambda: daemon_client._local.connection.close()).result(timeout=2)
+            self.assertEqual(json.loads(data), {"host": "b"})
+            self.assertNotIn(info["id"], routing._jobs)
 
 
 @override_settings(HITCH_HOSTS=_HOSTS, HITCH_HOST_ID="a")

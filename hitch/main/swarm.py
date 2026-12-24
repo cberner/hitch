@@ -13,12 +13,12 @@ class SwarmError(ValueError):
     pass
 
 
-def _name(session: SessionMetadata) -> str:
+def session_name(session: SessionMetadata) -> str:
     title = session.codex_name or session.codex_display_title or session.thread_id
     return " ".join(title.split())[:200]
 
 
-def _sessions() -> QuerySet[SessionMetadata]:
+def project_sessions() -> QuerySet[SessionMetadata]:
     return SessionMetadata.all_hosts.filter(
         Q(promoted=True) | ~Q(codex_thread_source="subagent"),
         project__isnull=False, codex_archived=False,
@@ -26,7 +26,7 @@ def _sessions() -> QuerySet[SessionMetadata]:
 
 
 def _caller(thread_id: str) -> SessionMetadata:
-    session = _sessions().filter(thread_id=thread_id, host_id=current_host()).first()
+    session = project_sessions().filter(thread_id=thread_id, host_id=current_host()).first()
     if not session:
         raise SwarmError("Swarm requires an unarchived session assigned to a project.")
     return session
@@ -54,7 +54,8 @@ def _post(
     board: SwarmBoard, sender: SessionMetadata, args: dict[str, Any], recipient: SessionMetadata | None = None,
 ) -> dict[str, Any]:
     message = SwarmMessage.objects.create(
-        board=board, sender=sender, sender_name=_name(sender), body=_text(args, "message", 16000), recipient=recipient,
+        board=board, sender=sender, sender_name=session_name(sender),
+        body=_text(args, "message", 16000), recipient=recipient,
     )
     return {**_summary(board), "message_id": message.pk}
 
@@ -109,7 +110,7 @@ def message_board(thread_id: str, args: dict[str, Any]) -> dict[str, Any]:
 def dm(thread_id: str, args: dict[str, Any]) -> dict[str, Any]:
     caller = _caller(thread_id)
     assert caller.project_id is not None
-    peers = _sessions().filter(project_id=caller.project_id).exclude(pk=caller.pk).filter(
+    peers = project_sessions().filter(project_id=caller.project_id).exclude(pk=caller.pk).filter(
         Exists(CodexInstance.all_hosts.filter(thread_id=OuterRef("thread_id"), host_id=OuterRef("host_id")))
     )
     conversations = SwarmBoard.objects.filter(
@@ -118,7 +119,7 @@ def dm(thread_id: str, args: dict[str, Any]) -> dict[str, Any]:
     action = args.get("action")
     if action == "sessions":
         return {"sessions": [
-            {"session_id": peer.thread_id, "name": _name(peer),
+            {"session_id": peer.thread_id, "name": session_name(peer),
              **({"host": peer.host_id} if settings.HITCH_HOSTS else {})}
             for peer in peers.order_by("-codex_updated_at", "-pk")
         ]}
@@ -144,6 +145,6 @@ def dm(thread_id: str, args: dict[str, Any]) -> dict[str, Any]:
     first, second = sorted((caller.pk, peer.pk))
     board, _ = SwarmBoard.objects.get_or_create(
         project_id=caller.project_id, first_id=first, second_id=second,
-        defaults={"name": f"{_name(caller)} to {_name(peer)}"},
+        defaults={"name": f"{session_name(caller)} to {session_name(peer)}"},
     )
     return {**_post(board, caller, args, peer), "delivery": "queued"}

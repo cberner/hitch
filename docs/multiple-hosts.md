@@ -42,6 +42,9 @@ The server binds to `127.0.0.1:8000` by default. Set `HITCH_BIND` to change
 it. Use one threaded Gunicorn worker as in the recipe. Routing and transaction
 leases live in that process. To add machines, extend the JSON map and restart
 the server. Leave all host variables unset for a single-machine deployment.
+Detached workers on the central machine use the same `HITCH_BIND` address
+for authenticated session reads on remote hosts. If you launch Gunicorn
+directly on a custom TCP address, export `HITCH_BIND` with that address.
 
 ## Start a remote host
 
@@ -72,6 +75,11 @@ port, database file, database credentials or network filesystem.
 3. Open any session from the combined list. Its original daemon handles
    worktrees, streaming, follow-ups, recovery and cleanup. Profile and Usage
    offer a host selector for local operations and account information.
+
+New sessions can use `hitch.session` to list visible sessions across hosts in
+their project. Use `read` or `get_worktree` with a session ID to inspect a
+conversation or Git changes. Only the owning host opens files. The [tool
+specification](specs/session-tools.md) describes pagination and visibility.
 
 ## Failure behavior and limits
 

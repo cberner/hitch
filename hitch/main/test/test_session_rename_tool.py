@@ -20,14 +20,13 @@ class RenameSessionToolTests(TestCase):
     def test_registered_spec_targets_current_session(self) -> None:
         specs = registered_dynamic_tool_specs()
 
-        rename = next(spec for spec in specs if spec["name"] == "rename_session")
-        self.assertEqual(rename["namespace"], "hitch")
-        self.assertEqual(rename["inputSchema"]["required"], ["name"])
-        self.assertEqual(
-            set(rename["inputSchema"]["properties"]),
-            {"name"},
-        )
-        self.assertFalse(rename["inputSchema"]["additionalProperties"])
+        self.assertNotIn("rename_session", [spec["name"] for spec in specs])
+        tool = next(spec for spec in specs if spec["name"] == "session")
+        self.assertEqual(tool["namespace"], "hitch")
+        schema = tool["inputSchema"]
+        self.assertEqual(schema["required"], ["action"])
+        self.assertCountEqual(schema["properties"]["action"]["enum"], ["list", "read", "get_worktree", "rename"])
+        self.assertFalse(schema["additionalProperties"])
 
     @patch("hitch.main.runtime.app_server_pool.run_borrowed_op_with_retry")
     def test_renames_context_thread_and_updates_cached_name(
@@ -51,8 +50,8 @@ class RenameSessionToolTests(TestCase):
         response = handle_dynamic_tool_call(
             {
                 "namespace": "hitch",
-                "tool": "rename_session",
-                "arguments": {"name": "  New name  "},
+                "tool": "session",
+                "arguments": {"action": "rename", "name": "  New name  "},
             },
             ToolContext(
                 cwd="/repo",
@@ -89,8 +88,8 @@ class RenameSessionToolTests(TestCase):
                 response = handle_dynamic_tool_call(
                     {
                         "namespace": "hitch",
-                        "tool": "rename_session",
-                        "arguments": {"name": name},
+                        "tool": "session",
+                        "arguments": {"action": "rename", "name": name},
                     },
                     ToolContext(cwd="/repo", thread_id="current-thread"),
                 )
