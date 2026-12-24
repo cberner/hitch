@@ -7,6 +7,7 @@ import logging
 import os
 import re
 import threading
+from collections import deque
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
@@ -32,6 +33,42 @@ def append_event(path: str | Path, method: str, payload: dict[str, Any]) -> None
     event = {"method": method, "payload": payload}
     with Path(path).open("a", encoding="utf-8") as fh:
         fh.write(json.dumps(event) + "\n")
+
+
+def recent_oom_retries(instance: CodexInstance, *, messages: int) -> int:
+    """Count retries across workers in the most recent conversation messages."""
+    paths = (
+        CodexInstance.objects.filter(thread_id=instance.thread_id, pk__lte=instance.pk)
+        .order_by("-pk")
+        .values_list("events_path", flat=True)
+    )
+    retries = 0
+    for path in paths.iterator():
+        recent = deque(_parsed_events_from_paths(
+            [path], thread_id=instance.thread_id, parser=_message_is_oom_retry,
+        ), maxlen=messages)
+        retries += sum(recent)
+        messages -= len(recent)
+        if not messages:
+            break
+    return retries
+
+
+def _message_is_oom_retry(event: dict[str, Any], thread_id: str, _order: int) -> bool | None:
+    payload = event.get("payload")
+    if not isinstance(payload, dict) or _payload_thread_id(payload) != thread_id:
+        return None
+    # Count the notice even if Codex dies before echoing the continuation.
+    if event.get("method") == "error" and payload.get("hitchOomRetry") is True:
+        return True
+    item = payload.get("item")
+    if event.get("method") != "item/completed" or not isinstance(item, dict):
+        return None
+    if item.get("type") == "userMessage":
+        if re.fullmatch(r"hitch-instance-\d+-oom-retry-\d+", str(item.get("clientId"))):
+            return None
+        return False
+    return False if item.get("type") == "agentMessage" else None
 
 
 def prune_diff_events(events_path: str | Path) -> int:

@@ -140,11 +140,21 @@ space used by repetitive reasoning, command, file-change, and web-search activit
   in the live retry notice. Preserve the current model, effort, and session
   policies; do not repeat the original prompt or attachments. Stop cancels the
   wait promptly. Messages submitted during backoff are queued for the next
-  attempt, which reloads saved model and effort changes. Other errors retain
-  their existing terminal behavior. High-demand warnings apply only to their
-  thread and turn, and clear when model output or a new tool call resumes;
+  attempt, which reloads saved model and effort changes. High-demand warnings
+  apply only to their thread and turn, and clear when model output or a new tool call resumes;
   usage updates and output from existing tools do not clear them. Preserve both
   the high-demand warning and the final error in the retry notice.
+- `ST-oom-retry`: If Codex disconnects while streaming an unfinished turn
+  and Linux recorded an out-of-memory kill in that worker's dedicated cgroup,
+  show a retry notice and resume the same thread on a fresh Codex app-server
+  at most twice in the session's last ten user and assistant messages combined.
+  Each OOM continuation counts as one message. Tool activity and reasoning
+  do not count. Each retry requires a new kernel kill since the last retry.
+  Tell the agent the worker memory limit when available and
+  ask it to release unused processes and reduce concurrency before continuing.
+  Preserve session settings and delivered steering messages without resending
+  the original prompt or attachments. Stop cancels recovery. Other disconnects
+  retain their terminal behavior.
 - `ST-turn-failures`: Terminal cybersecurity-policy and model
   connection failures use a clear title and next-step guidance, with the original
   Codex message in expandable details. Recognize the standard stream-disconnect

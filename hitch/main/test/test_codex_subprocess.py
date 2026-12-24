@@ -4872,15 +4872,26 @@ class CodexWorkerCommandTests(TestCase):
             membership = root / "cgroup"
             membership.write_text(f"0::/{unit.name}\n")
 
-            def context(pk: int) -> str:
+            def context(pk: int) -> systemd_isolation.WorkerOom | None:
                 return systemd_isolation.worker_oom_context(pk, membership=membership, cgroup_root=root)
 
-            self.assertEqual(context(instance.pk), "")
+            self.assertIsNone(context(instance.pk))
             events = unit / "memory.events"
             events.write_text("max 7\noom_kill 0\n")
-            self.assertEqual(context(instance.pk), "")
+            self.assertIsNone(context(instance.pk))
             events.write_text("max 8\noom_kill 1\n")
-            self.assertEqual(context(instance.pk + 1), "")
+            self.assertIsNone(context(instance.pk + 1))
+            oom = context(instance.pk)
+            assert oom is not None
+            self.assertIn("out-of-memory kill", oom.message)
+            (unit / "memory.max").write_text("max\n")
+            oom = context(instance.pk)
+            assert oom is not None
+            self.assertIn("no local memory cap", oom.message)
+            (unit / "memory.max").write_text("4294967296\n")
+            oom = context(instance.pk)
+            assert oom is not None
+            self.assertIn("4.00 GiB (4294967296 bytes)", oom.message)
             with (
                 patch.object(codex_worker_module, "worker_oom_context", side_effect=context),
                 patch.object(codex_worker_module, "_run_turn", side_effect=TransportClosedError("closed stdout")),
@@ -4891,6 +4902,129 @@ class CodexWorkerCommandTests(TestCase):
             self.assertEqual(instance.status, CodexInstance.STATUS_FAILED)
             self.assertIn("out-of-memory kill", instance.error)
             self.assertIn("closed stdout", instance.error)
+
+    @patch("hitch.main.management.commands.codex_worker.Codex")
+    def test_oom_disconnect_resumes_on_fresh_server_with_limit(self, mock_codex: MagicMock) -> None:
+        first, second = MagicMock(), MagicMock()
+        mock_codex.side_effect = [first, second]
+        disconnected = first.__enter__.return_value.thread_resume.return_value.turn.return_value
+        disconnected.id = "turn-1"
+        disconnected.stream.side_effect = TransportClosedError("closed stdout")
+        recovered = second.__enter__.return_value.thread_resume.return_value.turn.return_value
+        recovered.id = "turn-2"
+        recovered.stream.return_value = [_completed_event("turn-2", TurnStatus.completed)]
+        with (
+            tempfile.TemporaryDirectory() as raw,
+            patch.object(codex_worker_module, "_start_turn", wraps=codex_worker_module._start_turn) as start,
+        ):
+            root = Path(raw)
+            instance = self._make_instance(root, prompt="Original request", developer_instructions="guidance")
+            instance.input_image_paths = ["/tmp/input.png"]
+            instance.save(update_fields=["input_image_paths"])
+            pending = self._make_pending_requests(instance)
+            unit = root / f"hitch-codex-worker-{instance.pk}.service"
+            unit.mkdir()
+            membership = root / "cgroup"
+            membership.write_text(f"0::/{unit.name}\n")
+            (unit / "memory.events").write_text("oom_kill 1\n")
+            (unit / "memory.max").write_text("8589934592\n")
+
+            def context(pk: int) -> systemd_isolation.WorkerOom | None:
+                return systemd_isolation.worker_oom_context(pk, membership=membership, cgroup_root=root)
+
+            with patch.object(codex_worker_module, "worker_oom_context", side_effect=context):
+                call_command("codex_worker", "--instance-id", str(instance.pk), "--model", "test-model")
+            instance.refresh_from_db()
+            self.assertEqual(instance.status, CodexInstance.STATUS_COMPLETED)
+            self._assert_requests_cancelled(*pending)
+            notice, completion = map(json.loads, Path(instance.events_path).read_text().splitlines())
+        self.assertTrue(notice["payload"]["willRetry"])
+        self.assertEqual(notice["payload"]["turnId"], "turn-1")
+        self.assertEqual(completion["method"], "turn/completed")
+        for server in (first, second):
+            server.__exit__.assert_called_once()
+            server.__enter__.return_value.thread_resume.assert_called_once_with(
+                instance.thread_id, developer_instructions="guidance",
+            )
+        initial, retry = [invocation.kwargs for invocation in start.call_args_list]
+        self.assertNotEqual(initial["client_user_message_id"], retry["client_user_message_id"])
+        self.assertIsNone(retry["input_image_paths"])
+        self.assertEqual(retry["model"], "test-model")
+        self.assertNotIn(instance.prompt, retry["prompt"])
+        self.assertIn("8.00 GiB", retry["prompt"])
+        self.assertIn("Reduce concurrent", retry["prompt"])
+        self.assertIn("Continue the interrupted task", retry["prompt"])
+
+    def test_oom_retry_requires_new_evidence_and_stops_on_cancel_or_budget(self) -> None:
+        oom = systemd_isolation.WorkerOom
+        for evidence, stopped, attempts in (
+            ([None, None], False, 1),
+            ([oom(1, "OOM")], True, 1),
+            ([oom(1, "OOM")] * 3, False, 2),
+            ([oom(n, "OOM") for n in (1, 2, 3, 3)], False, 3),
+        ):
+            with (
+                self.subTest(evidence=evidence, stopped=stopped),
+                tempfile.TemporaryDirectory() as raw,
+                patch.object(codex_worker_module, "Codex") as factory,
+                patch.object(codex_worker_module, "worker_oom_context", side_effect=evidence),
+                patch.object(codex_worker_module, "_cancel_requested", stopped),
+            ):
+                instance = self._make_instance(Path(raw))
+                turn = factory.return_value.__enter__.return_value.thread_resume.return_value.turn.return_value
+                turn.id = "turn-1"
+                turn.stream.side_effect = [TransportClosedError("closed stdout") for _ in range(attempts)]
+                with self.assertRaises(TransportClosedError):
+                    call_command("codex_worker", "--instance-id", str(instance.pk))
+                self.assertEqual(factory.call_count, attempts)
+                instance.refresh_from_db()
+                self.assertEqual(instance.status, CodexInstance.STATUS_FAILED)
+                self.assertIn("closed stdout", instance.error)
+
+    def test_oom_window_counts_last_ten_user_and_agent_messages_across_workers(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            previous = self._make_instance(root)
+            (root / "next").mkdir()
+            current = self._make_instance(root / "next")
+            for attempt in (1, 2):
+                codex_events.append_event(previous.events_path, "error", {
+                    "threadId": previous.thread_id, "willRetry": True, "hitchOomRetry": True,
+                })
+                codex_events.append_event(previous.events_path, "item/completed", {
+                    "threadId": previous.thread_id,
+                    "item": {"type": "userMessage", "clientId": f"hitch-instance-{previous.pk}-oom-retry-{attempt}"},
+                })
+            for kind in ["userMessage", "agentMessage", "reasoning", "commandExecution"] * 4:
+                codex_events.append_event(current.events_path, "item/completed", {
+                    "threadId": current.thread_id, "item": {"type": kind},
+                })
+            codex_events.append_event(current.events_path, "item/completed", {
+                "threadId": "other", "item": {"type": "agentMessage"},
+            })
+            self.assertEqual(codex_events.recent_oom_retries(current, messages=10), 2)
+            codex_events.append_event(current.events_path, "item/completed", {
+                "threadId": current.thread_id, "item": {"type": "agentMessage"},
+            })
+            self.assertEqual(codex_events.recent_oom_retries(current, messages=10), 1)
+
+    def test_stop_while_closing_oom_server_cancels_recovery(self) -> None:
+        with (
+            tempfile.TemporaryDirectory() as raw,
+            patch.object(codex_worker_module, "Codex") as factory,
+            patch.object(codex_worker_module, "worker_oom_context", return_value=systemd_isolation.WorkerOom(1, "OOM")),
+            patch.object(codex_worker_module, "_cancel_requested", False),
+        ):
+            instance = self._make_instance(Path(raw))
+            server = factory.return_value
+            turn = server.__enter__.return_value.thread_resume.return_value.turn.return_value
+            turn.id = "turn-1"
+            turn.stream.side_effect = TransportClosedError("closed stdout")
+            server.__exit__.side_effect = lambda *_: codex_worker_module._on_sigterm(signal.SIGTERM, None)
+            call_command("codex_worker", "--instance-id", str(instance.pk))
+            factory.assert_called_once()
+            instance.refresh_from_db()
+            self.assertIn("interrupted", instance.error)
 
     @patch("hitch.main.management.commands.codex_worker.Codex")
     def test_enable_memories_row_sets_app_server_override(

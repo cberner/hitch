@@ -928,10 +928,10 @@ def _record_session_activity(
 
 
 def resolve_dangling_requests_for_instance(instance_pk: int) -> None:
-    """Close out approval/input rows a dead worker left pending.
+    """Close out approval/input rows a dead app-server left pending.
 
-    Only call this once the owning instance has been flipped to FAILED — the
-    worker is then confirmed gone and can never consume an answer. Without this
+    Only call once the worker has failed or its old transport has closed,
+    before opening a replacement that could create new requests. Without this
     the browser keeps rendering an actionable approval/input card for a turn
     that is over: a click would flip the row and return 200 while the decision
     is silently dropped, and a page reload re-renders the same stale card.
