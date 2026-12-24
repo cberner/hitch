@@ -5,6 +5,7 @@ from django.test import SimpleTestCase
 
 from hitch.main.models import CodexInstance, SessionPullRequest
 from hitch.main.sessions import agent_tasks, session_stage
+from hitch.main.sessions.review_prompts import REVIEW_PROMPT
 from hitch.main.sessions.stage_resolution import StageCache, pr_display_state, read_stage_history, resolve_stage
 
 
@@ -80,7 +81,7 @@ class StageResolutionTests(SimpleTestCase):
     def test_partial_history_uses_its_leading_user_context_without_caching(self) -> None:
         result = resolve_stage(
             entries=[{"kind": "thinking"}], history_complete=False,
-            leading_user_text=agent_tasks.review_task(prepare_pull_request=False).prompt,
+            leading_user_text=REVIEW_PROMPT,
             pr=pr_display_state(None, None),
         )
         self.assertEqual(result.stage, session_stage.QA)

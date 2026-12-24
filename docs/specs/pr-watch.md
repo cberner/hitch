@@ -52,12 +52,8 @@ explicitly unwatched.
 - `PRWATCH-tool-registration`: Visible coding sessions register the dynamic
   tools `hitch.watch_pr` and `hitch.unwatch_pr`.
 - `PRWATCH-upgrade-capability`: Dynamic-tool availability is stored in the
-  Codex thread. A pre-tool session that lacks `hitch.watch_pr` rejects a manual
-  PR task with a clear instruction to start a new session; an automatic PR
-  trigger remains unclaimed and does not start an unusable turn. Existing threads
-  retain their original tool list; a persistent registration is rejected unless
-  the invoking thread also has `unwatch_pr`. Explicit PR tasks and Auto-PR
-  eligibility check both tools before starting publication. Start a new session
+  Codex thread. Existing threads retain their original tool list. Auto-PR
+  and persistent watch registration require both tools. Start a new session
   to access them.
   Historical registrations are not silently activated on upgrade.
 - `PRWATCH-url-input`: The tool accepts one required full GitHub pull-request
@@ -254,7 +250,7 @@ explicitly unwatched.
 - `PRWATCH-accept-stage-authority`: Background maintenance polls only active
   subscriptions; rendering never polls GitHub.
   Only the current invocation or its persistent poller updates the snapshot.
-- `PRWATCH-accept-no-wrapper`: Review and PR shortcuts create ordinary turns and
+- `PRWATCH-accept-no-wrapper`: PR follow-ups create ordinary turns and
   no `pr_qa` workflow or framework steering row.
 - `PRWATCH-accept-persistent`: After the first comments and after readiness,
   later feedback is delivered without another manual watch call. Repeated

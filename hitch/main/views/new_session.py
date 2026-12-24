@@ -31,13 +31,11 @@ from hitch.main.runtime import codex_pool, reconciliation
 from hitch.main.runtime.input_images import (
     _limit_input_image_uploads,
 )
-from hitch.main.sessions import agent_tasks, session_index, turn_startup
-from hitch.main.sessions.execution_settings import RequestApproval
+from hitch.main.sessions import agent_tasks, session_index
 from hitch.main.sessions.hitch_instructions import hitch_instructions_for_turn
 from hitch.main.sessions.message_intent import (
     _message_intent,
 )
-from hitch.main.sessions.pr_prompts import PR_SLASH_DISPLAY_PROMPT
 from hitch.main.sessions.project_visibility import (
     _metadata_by_thread_id as _metadata_by_thread_id,
 )
@@ -45,7 +43,6 @@ from hitch.main.sessions.prompt_history import remember_initial_prompt
 from hitch.main.sessions.session_settings import (
     _BARE_REPO_PROJECT_VALUE,
     _PLAN_MODE_REASONING_EFFORT,
-    _QA_SLASH_PROMPT,
     _authenticated_user,
     _cached_models_and_settings,
     _effective_auto_pr_enabled,
@@ -505,6 +502,16 @@ def _render_new_session_page(request: HttpRequest) -> HttpResponse:
         prefill_bare_repo_cwd=prefill_bare_repo_cwd,
         repos=repos,
     )
+    btw = request.GET.get("btw", "")
+    if proposed_session is None and btw and "/" not in btw:
+        question = request.GET.get("question", "")
+        new_session_context.update(
+            btw=True,
+            btw_needs_question=not question,
+            initial_new_session_prompt=new_session_context["initial_new_session_prompt"] + question,
+            current_new_session_auto_pr=False,
+            new_session_cancel_url=reverse("session", args=[btw]),
+        )
     response = render(
         request,
         "new_session.html",
@@ -559,18 +566,9 @@ def _remember_repo_and_redirect(
 
 def _post_new_session(request: HttpRequest) -> HttpResponse:
     intent = _message_intent(request)
-    pr_activation = intent.pr_activation
-    pr_now_activation = intent.pr_now_activation
-    fix_pr_activation = intent.fix_pr_activation
-    qa_activation = intent.qa_activation
-    agent_task_activation = (
-        pr_activation or pr_now_activation or qa_activation or fix_pr_activation
-    )
     prompt = intent.prompt
-    plan_mode = False if agent_task_activation else intent.plan_mode
+    plan_mode = intent.plan_mode
     has_input_images = common._has_input_image_uploads(request)
-    if fix_pr_activation:
-        return HttpResponseBadRequest("fix-pr requires an existing session with a PR")
     projects = list(Project.objects.all())
     target, target_error = _posted_new_session_target(request, projects)
     if target_error is not None or target is None:
@@ -625,9 +623,6 @@ def _post_new_session(request: HttpRequest) -> HttpResponse:
         return HttpResponseBadRequest(use_worktrees_error)
     cookie_updates = resolved_settings.cookie_updates
     source_project = target.project
-    source_developer_instructions = common._developer_instructions_for_project(
-        settings, None if target.project_cleared else source_project
-    )
     default_auto_pr_enabled = _effective_auto_pr_enabled(
         None if target.project_cleared else source_project,
         global_enabled=settings.auto_pr_enabled,
@@ -651,15 +646,7 @@ def _post_new_session(request: HttpRequest) -> HttpResponse:
         return HttpResponseBadRequest(web_search_error)
     if plan_mode and not settings.model:
         return HttpResponseBadRequest("plan mode requires a model")
-    if agent_task_activation and has_input_images:
-        return HttpResponseBadRequest(
-            "image attachments are not supported for review or PR tasks"
-        )
-    if (
-        not agent_task_activation
-        and source_project is not None
-        and source_project.auto_pull_enabled
-    ):
+    if source_project is not None and source_project.auto_pull_enabled:
         try:
             repos_module.pull_default_branch_from_origin(source_project.repo_path)
         except repos_module.AutoPullError as exc:
@@ -667,121 +654,17 @@ def _post_new_session(request: HttpRequest) -> HttpResponse:
 
     session_cwd = cwd
     managed_worktree: ManagedWorktree | None = None
-    sandbox_policy = _effective_sandbox_policy_for_cwd(
-        settings,
-        session_cwd,
-        managed_worktree=managed_worktree is not None,
-    )
-    # Review tasks inspect the selected repo's current diff; a fresh managed
-    # worktree would be clean and miss uncommitted changes.
-    if agent_task_activation:
-        if proposed_session is not None:
-            thread_name = proposed_session.title
-        else:
-            thread_name = PR_SLASH_DISPLAY_PROMPT if pr_activation or pr_now_activation else _QA_SLASH_PROMPT
-        create_thread_kwargs: dict[str, Any] = {
-            "cwd": session_cwd,
-            "name": thread_name,
-            "developer_instructions": source_developer_instructions or None,
-            "model": settings.model or None,
-            "enable_memories": settings.enable_memories,
-        }
-        if web_search_mode:
-            create_thread_kwargs["web_search_mode"] = web_search_mode
-        proposal_claimed = False
-        if proposed_session is not None:
-            claim_response = _claim_new_session_proposal_start(
-                proposed_session=proposed_session,
-                cookie_updates=cookie_updates,
-            )
-            if claim_response is not None:
-                _cleanup_worktree_quietly(managed_worktree)
-                return claim_response
-            proposal_claimed = True
-        try:
-            thread_id = codex_pool.create_session_thread(**create_thread_kwargs)
-        except Exception:
-            if proposal_claimed:
-                assert proposed_session is not None
-                _reset_new_session_proposal_start_claim(proposed_session)
-            _cleanup_worktree_quietly(managed_worktree)
-            raise
-        # Manual review/PR shortcuts inherit only the proposal's Auto-PR flag;
-        # global defaults must not enable automatic follow-up publication.
-        if proposed_session is not None:
-            session_auto_pr_enabled = _auto_pr_enabled_for_proposed_session(
-                proposed_session
-            )
-        else:
-            session_auto_pr_enabled = False
-        task = (
-            agent_tasks.publish_pr_task()
-            if pr_now_activation
-            else agent_tasks.review_task(
-                prepare_pull_request=not qa_activation,
-                pr_title=(
-                    proposed_session.title
-                    if proposed_session is not None and not qa_activation
-                    else ""
-                ),
-            )
-        )
-        task_kwargs: turn_startup.TurnOptions = {
-            "cwd": session_cwd,
-            "prompt": task.prompt,
-            "sandbox_policy": sandbox_policy or None,
-            "model": settings.model or None,
-            "reasoning_effort": settings.reasoning_effort or None,
-            "developer_instructions": source_developer_instructions or None,
-            "enable_memories": settings.enable_memories,
-            "user_message_index": 0,
-            "hitch_extra_instructions": hitch_instructions_for_turn(settings.hitch_extra_instructions),
-            "new_thread": True,
-            "agent_kind": task.agent_kind,
-        }
-        if web_search_mode:
-            task_kwargs["web_search_mode"] = web_search_mode
-        turn_started = False
-        try:
-            with turn_startup.claim(thread_id) as startup:
-                if startup is None:
-                    raise RuntimeError("new session already has an active turn")
-                startup.spawn(approval=RequestApproval(settings.approval_mode), **task_kwargs)
-                turn_started = True
-                # Persist the proposal-derived auto-review configuration so subsequent
-                # turns keep honoring it instead of reverting to manual review.
-                session_metadata = session_index.upsert_local_session(
-                    thread_id=thread_id,
-                    cwd=session_cwd,
-                    project=source_project,
-                    project_cleared=target.project_cleared,
-                    name=thread_name,
-                    auto_pr_enabled=session_auto_pr_enabled,
-                )
-                _finish_new_session_proposal_start_claim(
-                    proposed_session,
-                    session_metadata,
-                )
-                return _remember_repo_and_redirect(request, cookie_updates, cwd=cwd, thread_id=thread_id)
-        except Exception:
-            if not turn_started:
-                if proposal_claimed:
-                    assert proposed_session is not None
-                    _reset_new_session_proposal_start_claim(proposed_session)
-                _cleanup_worktree_quietly(managed_worktree)
-            raise
-
-    if use_worktrees and managed_worktree is None:
+    if use_worktrees:
         try:
             managed_worktree = common.create_worktree_for_session(cwd)
         except WorktreeCreationError as exc:
             return HttpResponseBadRequest(str(exc))
         session_cwd = str(managed_worktree.path)
-        sandbox_policy = _effective_sandbox_policy_for_cwd(
-            settings,
-            session_cwd,
-            managed_worktree=True,
-        )
+    sandbox_policy = _effective_sandbox_policy_for_cwd(
+        settings,
+        session_cwd,
+        managed_worktree=managed_worktree is not None,
+    )
     session_project = (
         None if target.project_cleared else common._project_for_cwd(session_cwd, projects) or source_project
     )

@@ -29,16 +29,13 @@ from hitch.main.models import (
     CodexInstance,
     RecentPrompt,
     SessionMetadata,
-    SessionPullRequest,
     UserInputRequest,
 )
 from hitch.main.runtime import codex_pool
-from hitch.main.runtime import rollout as rollout_module
 from hitch.main.sessions import agent_tasks, lifecycle
 from hitch.main.sessions.hitch_instructions import hitch_instructions_for_turn
 from hitch.main.sessions.settings_cookies import (
     _HITCH_EXTRA_INSTRUCTIONS_COOKIE,
-    SettingsValues,
     _encode_hitch_extra_instructions_cookie,
 )
 from hitch.main.test.support import (
@@ -55,12 +52,9 @@ from hitch.main.test.views_helpers import (
     _JPEG_BYTES,
     _MODEL_COOKIE,
     _PNG_BYTES,
-    _PR_PROMPT,
-    _QA_PROMPT,
     _WEB_SEARCH_COOKIE,
     _WEBP_BYTES,
 )
-from hitch.main.views import messages as message_views
 
 
 class SendMessageViewTests(TestCase):
@@ -72,7 +66,7 @@ class SendMessageViewTests(TestCase):
     ) -> None:
         hold = lifecycle.hold
         submissions: tuple[dict[str, str], ...] = (
-            {}, {"plan_mode": "true"}, {"prompt": _QA_PROMPT}, {"active_instance": "42"},
+            {}, {"plan_mode": "true"}, {"prompt": "/qa"}, {"active_instance": "42"},
         )
         for index, extra in enumerate(submissions):
             thread_id = f"concurrent-{index}"
@@ -109,49 +103,6 @@ class SendMessageViewTests(TestCase):
         self.assertEqual(response.status_code, 409)
         cleanup.assert_called_once_with(["/tmp/upload.png"])
         spawn.assert_not_called()
-
-    def test_stored_model_and_effort_uses_atomic_recorded_or_settings_pair(
-        self,
-    ) -> None:
-        settings = SettingsValues(
-            model="gpt-5.5",
-            reasoning_effort="xhigh",
-            sandbox_policy="",
-            approval_mode="auto_review",
-            extra_system_prompt="",
-            use_worktrees=False,
-            auto_pr_enabled=False,
-            web_search_mode="",
-            show_archived_sessions=False,
-            last_selected_repo="",
-            selected_project_id=None,
-            visible_session_project_ids=None,
-            show_no_project_sessions=True,
-            enable_memories=False,
-        )
-        resumed = SimpleNamespace(
-            model="gpt-5.6-sol",
-            reasoning_effort="",
-            model_config=rollout_module.SessionModelConfig(
-                model="gpt-5.6-sol",
-                reasoning_effort="",
-            ),
-        )
-
-        self.assertEqual(
-            message_views._stored_model_and_effort(resumed, settings),
-            ("gpt-5.6-sol", ""),
-        )
-
-        resumed.model = ""
-        resumed.model_config = rollout_module.SessionModelConfig(
-            model="",
-            reasoning_effort="",
-        )
-        self.assertEqual(
-            message_views._stored_model_and_effort(resumed, settings),
-            ("gpt-5.5", "xhigh"),
-        )
 
     def _patch_codex(
         self,
@@ -459,210 +410,36 @@ class SendMessageViewTests(TestCase):
         mock_spawn.assert_not_called()
         mock_codex.assert_not_called()
 
-    @patch(
-        "hitch.main.views.messages.thread_has_dynamic_tool",
-        return_value=True,
-    )
-    @patch("hitch.main.repos.discover_repos")
-    @patch("hitch.main.runtime.codex_pool._spawn_turn")
-    @patch("hitch.main.views.common.Codex")
-    def test_review_and_pr_shortcuts_spawn_ordinary_visible_turns(
-        self,
-        mock_codex: MagicMock,
-        mock_spawn: MagicMock,
-        mock_discover: MagicMock,
-        _mock_has_watch_tool: MagicMock,
-    ) -> None:
-        mock_discover.return_value = [Path("/repo")]
-        cases = (
-            ("/qa", agent_tasks.review_task(prepare_pull_request=False)),
-            (_QA_PROMPT, agent_tasks.review_task(prepare_pull_request=False)),
-            ("/pr", agent_tasks.review_task(prepare_pull_request=True)),
-            (_PR_PROMPT, agent_tasks.review_task(prepare_pull_request=True)),
-            ("/PR-NOW", agent_tasks.publish_pr_task()),
+    @patch("hitch.main.repos.discover_repos", return_value=[Path("/repo")])
+    @patch("hitch.main.runtime.codex_pool.steer_instance")
+    def test_btw_post_opens_new_session_without_steering(self, steer: MagicMock, discover: MagicMock) -> None:
+        project = _make_project()
+        SessionMetadata.objects.create(thread_id="abc", project=project)
+        response = self.client.post(
+            reverse("send_message", args=["abc"]),
+            {"prompt": "/btw Why this approach?", "active_instance": "42"},
         )
+        self.assertEqual(response.status_code, 302)
+        dialog = self.client.get(response.headers["Location"])
+        self.assertEqual(dialog.context["current_new_session_project_id"], project.pk)
+        self.assertTrue(dialog.context["initial_new_session_prompt"].endswith("Question: Why this approach?"))
+        steer.assert_not_called()
 
-        for (prompt, task), override in product(cases, (None, "Use my Hitch workflow.", "")):
-            with self.subTest(prompt=prompt, override=override):
-                _seed_cookies(
-                    self.client,
-                    **{_HITCH_EXTRA_INSTRUCTIONS_COOKIE: _encode_hitch_extra_instructions_cookie(override)},
-                )
-                self._patch_codex(
-                    mock_codex,
-                    model="gpt-5.4",
-                    reasoning_effort="high",
-                )
-                mock_spawn.reset_mock()
-
-                response = self.client.post(
-                    reverse("send_message", kwargs={"session_id": "abc"}),
-                    data={"prompt": prompt, "plan_mode": "true"},
-                )
-
-                self.assertEqual(response.status_code, 302)
-                kwargs = mock_spawn.call_args.kwargs
-                self.assertEqual(kwargs["thread_id"], "abc")
-                self.assertEqual(kwargs["cwd"], "/repo")
-                self.assertEqual(kwargs["prompt"], task.prompt)
-                self.assertEqual(kwargs["hitch_extra_instructions"], hitch_instructions_for_turn(override))
-                if prompt != "/PR-NOW":
-                    self.assertIn("merge base", kwargs["prompt"])
-                    self.assertIn(
-                        "committed, staged, unstaged, and untracked",
-                        kwargs["prompt"],
-                    )
-                    self.assertIn(
-                        "Delegate review to Codex subagents as you see fit",
-                        kwargs["prompt"],
-                    )
-                    self.assertNotIn("agent_type", kwargs["prompt"])
-                self.assertEqual(kwargs["agent_kind"], task.agent_kind)
-                self.assertEqual(kwargs["model"], "gpt-5.4")
-                self.assertEqual(kwargs["reasoning_effort"], "high")
-                self.assertNotIn("plan_mode", kwargs)
-                self.assertNotIn("workflow_id", kwargs)
-
+    @patch("hitch.main.repos.discover_repos", return_value=[Path("/repo")])
     @patch("hitch.main.runtime.codex_pool._spawn_turn")
     @patch("hitch.main.views.common.Codex")
-    def test_review_and_pr_shortcuts_reject_image_uploads_before_side_effects(
-        self,
-        mock_codex: MagicMock,
-        mock_spawn: MagicMock,
+    def test_retired_commands_are_literal_messages(
+        self, codex: MagicMock, spawn: MagicMock, discover: MagicMock,
     ) -> None:
-        for prompt in ("/pr", "/pr-now", "/qa", "/fix-pr"):
+        self._patch_codex(codex)
+        for prompt in ("/qa", "/PR", "/pr-now", "/fix-pr", "/plan something", "/btwice"):
             with self.subTest(prompt=prompt):
-                response = self.client.post(
-                    reverse("send_message", kwargs={"session_id": "abc"}),
-                    data={
-                        "prompt": prompt,
-                        "input_images": SimpleUploadedFile(
-                            "screen.png", _PNG_BYTES, content_type="image/png"
-                        ),
-                    },
-                )
-
-                self.assertContains(
-                    response,
-                    "image attachments are not supported for review or PR tasks",
-                    status_code=400,
-                )
-                mock_spawn.assert_not_called()
-                mock_codex.assert_not_called()
-
-    @patch(
-        "hitch.main.views.messages.thread_has_dynamic_tool",
-        return_value=True,
-    )
-    @patch("hitch.main.repos.discover_repos")
-    @patch("hitch.main.runtime.codex_pool._spawn_turn")
-    @patch("hitch.main.views.common.Codex")
-    def test_fix_pr_uses_registered_session_pr(
-        self,
-        mock_codex: MagicMock,
-        mock_spawn: MagicMock,
-        mock_discover: MagicMock,
-        _mock_has_watch_tool: MagicMock,
-    ) -> None:
-        pr_url = "https://github.com/cberner/hitch/pull/594"
-        SessionPullRequest.objects.create(
-            thread_id="abc",
-            cwd="/repo",
-            state={
-                "pr_handoff": {
-                    "url": pr_url,
-                    "repository_full_name": "cberner/hitch",
-                    "pr_number": 594,
-                    "state": "open",
-                }
-            },
-        )
-        self._patch_codex(mock_codex, model="gpt-5.4", reasoning_effort="high")
-        mock_discover.return_value = [Path("/repo")]
-
-        response = self.client.post(
-            reverse("send_message", kwargs={"session_id": "abc"}),
-            data={"prompt": "/fix-pr"},
-        )
-
-        self.assertEqual(response.status_code, 302)
-        kwargs = mock_spawn.call_args.kwargs
-        self.assertEqual(kwargs["agent_kind"], agent_tasks.PR_WATCH_AGENT_KIND)
-        self.assertIn(pr_url, kwargs["prompt"])
-
-    @patch("hitch.main.repos.discover_repos")
-    @patch("hitch.main.runtime.codex_pool._spawn_turn")
-    @patch("hitch.main.views.common.Codex")
-    def test_fix_pr_requires_registered_pr(
-        self,
-        mock_codex: MagicMock,
-        mock_spawn: MagicMock,
-        mock_discover: MagicMock,
-    ) -> None:
-        self._patch_codex(mock_codex, model="gpt-5.4")
-        mock_discover.return_value = [Path("/repo")]
-
-        response = self.client.post(
-            reverse("send_message", kwargs={"session_id": "abc"}),
-            data={"prompt": "/fix-pr"},
-        )
-
-        self.assertContains(
-            response,
-            "fix-pr requires an opened PR for this session",
-            status_code=400,
-        )
-        mock_spawn.assert_not_called()
-
-    @patch("hitch.main.repos.discover_repos")
-    @patch("hitch.main.runtime.codex_pool._spawn_turn")
-    @patch("hitch.main.views.common.Codex")
-    def test_qa_shortcut_forwards_web_search_setting(
-        self,
-        mock_codex: MagicMock,
-        mock_spawn: MagicMock,
-        mock_discover: MagicMock,
-    ) -> None:
-        self._patch_codex(mock_codex, model="gpt-5.4")
-        mock_discover.return_value = [Path("/repo")]
-        _seed_cookies(self.client, **{_WEB_SEARCH_COOKIE: "cached"})
-
-        response = self.client.post(
-            reverse("send_message", kwargs={"session_id": "abc"}),
-            data={"prompt": "/qa"},
-        )
-
-        self.assertEqual(response.status_code, 302)
-        kwargs = mock_spawn.call_args.kwargs
-        self.assertEqual(kwargs["web_search_mode"], "cached")
-        self.assertEqual(kwargs["agent_kind"], agent_tasks.REVIEW_AGENT_KIND)
-
-    @patch(
-        "hitch.main.views.messages.thread_has_dynamic_tool",
-        return_value=False,
-    )
-    @patch("hitch.main.repos.discover_repos")
-    @patch("hitch.main.runtime.codex_pool._spawn_turn")
-    @patch("hitch.main.views.common.Codex")
-    def test_pr_shortcut_requires_watch_tool(
-        self,
-        mock_codex: MagicMock,
-        mock_spawn: MagicMock,
-        mock_discover: MagicMock,
-        mock_has_watch_tool: MagicMock,
-    ) -> None:
-        self._patch_codex(mock_codex, model="gpt-5.4")
-        mock_discover.return_value = [Path("/repo")]
-
-        for missing in ("watch_pr", "unwatch_pr"):
-            with self.subTest(missing=missing):
-                mock_has_watch_tool.side_effect = lambda _thread, *, namespace, name, missing=missing: name != missing
-                response = self.client.post(
-                    reverse("send_message", kwargs={"session_id": "abc"}),
-                    data={"prompt": "/pr"},
-                )
-                self.assertContains(response, f"hitch.{missing} is unavailable", status_code=400)
-                mock_spawn.assert_not_called()
+                spawn.reset_mock()
+                response = self.client.post(reverse("send_message", args=["abc"]), {"prompt": prompt})
+                self.assertEqual(response.status_code, 302)
+                self.assertEqual(spawn.call_args.kwargs["prompt"], prompt)
+                self.assertNotIn("plan_mode", spawn.call_args.kwargs)
+                self.assertNotIn("agent_kind", spawn.call_args.kwargs)
 
     @patch("hitch.main.repos.discover_repos")
     @patch("hitch.main.runtime.codex_pool._spawn_turn")
@@ -1380,18 +1157,6 @@ class SendMessageViewTests(TestCase):
                 },
             ),
             (
-                "plan slash strips prefix",
-                {"prompt": "/plan make a migration plan"},
-                None,
-                "gpt-5.4",
-                False,
-                {
-                    "prompt": "make a migration plan",
-                    "model": "gpt-5.4",
-                    "plan_mode": True,
-                },
-            ),
-            (
                 "resolved pending default is recomputed",
                 {
                     "prompt": "follow up",
@@ -1785,13 +1550,6 @@ class SendMessageViewTests(TestCase):
                 "/repo",
                 "collaboration conflicts with explicit plan mode",
                 "collaboration mode conflicts with plan mode",
-                False,
-            ),
-            (
-                {"prompt": "/pr", "collaboration_mode": "default"},
-                "/repo",
-                "PR task conflicts with collaboration",
-                "review and PR tasks conflict with collaboration mode",
                 False,
             ),
             ({"prompt": "hi"}, None, "thread without cwd", "thread has no cwd", True),

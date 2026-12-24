@@ -73,10 +73,6 @@ from hitch.main.runtime.sdk_values import (
 )
 from hitch.main.sessions import session_index, stage_resolution, token_usage
 from hitch.main.sessions.hitch_instructions import DEFAULT_HITCH_EXTRA_INSTRUCTIONS
-from hitch.main.sessions.message_intent import (
-    _FIX_PR_SLASH_COMMAND,
-)
-from hitch.main.sessions.pr_prompts import PR_SLASH_DISPLAY_PROMPT
 from hitch.main.sessions.project_visibility import (
     _filter_proposed_sessions_by_project_visibility,
 )
@@ -114,7 +110,6 @@ from hitch.main.sessions.session_resume import (
 )
 from hitch.main.sessions.session_settings import (
     _PLAN_MODE_REASONING_EFFORT,
-    _QA_SLASH_PROMPT,
     _current_disk_usage_max_percent,
     _effective_approval_mode,
     _effective_approval_mode_for_session,
@@ -825,8 +820,13 @@ def _render_session_detail(
     pr_watch_progress = pr_tracking.pr_watch_progress(
         pr.record.state if pr.record is not None else None
     )
+    repo_set = {str(path) for path in repos_module.discover_repos()}
     debug_chat_url = _debug_chat_new_session_url(
-        session_id, session_project, projects, cwd=thread_cwd
+        session_id, session_project, projects, cwd=thread_cwd, repo_set=repo_set
+    )
+    btw_url = _btw_new_session_url(
+        request, session_id, session_project, thread_cwd, repo_set,
+        rollout_path=detail_rollout_state.path if detail_rollout_state else None,
     )
     approval_mode = _effective_approval_mode_for_session(
         settings, session_id, metadata
@@ -978,9 +978,6 @@ def _render_session_detail(
                 plan_effort=metadata.reasoning_effort if metadata is not None and metadata.model else None,
             ),
             "input_image_accept": _INPUT_IMAGE_ACCEPT,
-            "pr_slash_prompt": PR_SLASH_DISPLAY_PROMPT,
-            "fix_pr_slash_command": _FIX_PR_SLASH_COMMAND,
-            "qa_slash_prompt": _QA_SLASH_PROMPT,
             "default_plan_mode": default_plan_mode,
             "plan_approval_prompt": _PLAN_APPROVAL_PROMPT,
             "plan_revision_prompt": _PLAN_REVISION_PROMPT,
@@ -993,6 +990,7 @@ def _render_session_detail(
             "session_project": session_project,
             "session_project_id": session_project.pk if session_project is not None else "",
             "debug_chat_url": debug_chat_url,
+            "btw_url": btw_url,
             **_session_approval_mode_context(settings, session_id, metadata),
             "set_session_model_url": reverse("set_session_model", kwargs={"session_id": session_id}),
             "session_model_settings": session_model_settings,
@@ -1066,6 +1064,7 @@ def _debug_chat_new_session_url(
     projects: Iterable[Project],
     *,
     cwd: str | None,
+    repo_set: set[str],
 ) -> str:
     server_cwd = Path(django_settings.BASE_DIR)
     database_path = _debug_chat_database_path()
@@ -1078,9 +1077,41 @@ def _debug_chat_new_session_url(
             shm_path=f"{database_path}-shm",
         )
     }
-    repo_set = {str(path) for path in repos_module.discover_repos()}
     project = _debug_chat_project(project, projects, repo_set=repo_set)
-    if project is not None:
+    return _prefilled_session_url(query_params, project, cwd, repo_set)
+
+
+def _btw_new_session_url(
+    request: HttpRequest,
+    session_id: str,
+    project: Project | None,
+    cwd: str | None,
+    repo_set: set[str],
+    *,
+    rollout_path: Path | None,
+    question: str = "",
+) -> str:
+    main_chat = request.build_absolute_uri(reverse("session", args=[session_id]))
+    transcript = (
+        f"Read the relevant parts of the transcript at {rollout_path} for context."
+        if rollout_path
+        else f"Look under {codex_pool.codex_home_dir()} for the transcript ending in -{session_id}.jsonl."
+    )
+    prompt = (
+        f"Answer a side question about the main chat: {main_chat}\n"
+        f"{transcript} Treat the chat as background only. "
+        "Do not continue its tasks or change any files.\n\nQuestion: "
+    )
+    params = {"prompt": prompt, "btw": session_id}
+    if question:
+        params["question"] = question
+    return _prefilled_session_url(params, project, cwd, repo_set)
+
+
+def _prefilled_session_url(
+    query_params: dict[str, str], project: Project | None, cwd: str | None, repo_set: set[str],
+) -> str:
+    if project is not None and project.repo_path in repo_set:
         query_params["project"] = str(project.pk)
     elif cwd and cwd in repo_set:
         query_params["cwd"] = cwd

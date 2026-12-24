@@ -17,12 +17,13 @@ from openai_codex.generated.v2_all import ReasoningThreadItem
 from hitch.main import caches
 from hitch.main.models import (
     CodexInstance,
+    Project,
     SessionMetadata,
     SessionPullRequest,
 )
 from hitch.main.runtime import codex_events
 from hitch.main.sessions.entry_render import tool_call_detail, tool_call_status
-from hitch.main.sessions.session_pr_plan import _fix_pr_url_for_thread
+from hitch.main.sessions.session_pr_plan import _registered_pr_url
 from hitch.main.test.support import (
     _make_project,
     _rollout_line,
@@ -177,10 +178,8 @@ def _get_session(client: Client, session_id: str = "thread-1") -> HttpResponse:
 
 
 class PrUrlDetectionTests(TestCase):
-    def test_fix_pr_uses_registered_repo_and_number_identity(self) -> None:
-        SessionPullRequest.objects.create(
-            thread_id="thread-1",
-            cwd="/repo",
+    def test_registered_repo_and_number_identity(self) -> None:
+        record = SessionPullRequest(
             state={
                 "pr_handoff": {
                     "repository_full_name": "cberner/hitch",
@@ -190,7 +189,7 @@ class PrUrlDetectionTests(TestCase):
         )
 
         self.assertEqual(
-            _fix_pr_url_for_thread("thread-1"),
+            _registered_pr_url(record),
             "https://github.com/cberner/hitch/pull/94",
         )
 
@@ -206,6 +205,67 @@ class SessionViewTests(TestCase):
         self.addCleanup(patcher.stop)
         self.addCleanup(_clear_models_cache)
 
+    @patch("hitch.main.repos.discover_repos", return_value=[Path("/tmp/repo")])
+    @patch("hitch.main.views.common.Codex")
+    def test_btw_opens_editable_side_question_without_steering(
+        self, codex: MagicMock, discover: MagicMock,
+    ) -> None:
+        from playwright.sync_api import Error as PlaywrightError
+        from playwright.sync_api import Route, sync_playwright
+
+        path = _make_rollout(self, [])
+        _patch_thread(self, codex, _thread([], path=str(path)))
+        CodexInstance.objects.create(thread_id="thread-1", status=CodexInstance.STATUS_RUNNING, pid=_LIVE_PID)
+        response = _get_session(self.client)
+        dialog_url = cast(Any, response).context["btw_url"]
+        dialog = self.client.get(dialog_url)
+        requests: list[str] = []
+
+        def serve(route: Route) -> None:
+            url = urlparse(route.request.url)
+            if "/assets/" in url.path:
+                name = url.path.split("/assets/")[1]
+                route.fulfill(body=render_to_string("assets/" + name), content_type=(
+                    "text/css" if name.endswith(".css") else "text/javascript"
+                ))
+            elif "/static/" in url.path:
+                route.fulfill(path=str(Path(__file__).parent.parent / url.path.lstrip("/")))
+            else:
+                requests.append(route.request.method)
+                page_html = dialog if url.path == reverse("new_session") else response
+                route.fulfill(content_type="text/html", body=page_html.content)
+
+        with sync_playwright() as playwright:
+            try:
+                browser = playwright.chromium.launch(headless=True)
+            except PlaywrightError as exc:
+                self.skipTest(f"playwright browser unavailable: {exc}")
+            try:
+                page = browser.new_page(viewport={"width": 375, "height": 812})
+                page.add_init_script("window.EventSource = class { addEventListener() {} close() {} };")
+                page.route("**/*", serve)
+                page.goto("http://testserver" + reverse("session", args=["thread-1"]))
+                draft = page.locator("[data-composer-input]")
+                draft.fill("Main chat draft")
+                page.locator("[data-slash-trigger]").click()
+                self.assertEqual(page.locator("[data-slash-menu] [role=menuitem]").count(), 1)
+                page.locator("[data-slash-btw]").click()
+                prompt = page.locator("#new-session-prompt")
+                self.assertIn(str(path), prompt.input_value())
+                self.assertTrue(prompt.evaluate("el => el === document.activeElement"))
+                page.locator("[data-new-session-submit]").click()
+                self.assertEqual(prompt.evaluate("el => el.validationMessage"), "Enter your question.")
+                page.keyboard.type("Why?")
+                self.assertTrue(prompt.input_value().endswith("Question: Why?"))
+                page.get_by_role("link", name="Cancel", exact=True).click()
+                self.assertEqual(draft.input_value(), "Main chat draft")
+                draft.fill("/BTW How & why?\nMore #1")
+                page.locator("[data-composer-submit]").click()
+                self.assertTrue(prompt.input_value().endswith("Question: How & why?\nMore #1"))
+                self.assertNotIn("POST", requests)
+            finally:
+                browser.close()
+
     @patch(
         "hitch.main.repos.discover_repos",
         return_value=[Path("/tmp/other"), Path("/tmp/hitch")],
@@ -214,7 +274,7 @@ class SessionViewTests(TestCase):
     def test_action_menu_prefers_hitch_project_for_debug_chat_link(
         self, mock_codex: MagicMock, _mock_discover: MagicMock
     ) -> None:
-        session_project = _make_project(name="Other", repo_path="/tmp/other")
+        session_project = _make_project(name="Other", repo_path="/tmp/other", auto_pr_mode=Project.AUTO_PR_ON)
         hitch_project = _make_project(repo_path="/tmp/hitch")
         SessionMetadata.objects.create(thread_id="thread-1", cwd="/tmp/other", project=session_project)
         thread = _thread([_turn([_user_message("hi")])], cwd="/tmp/other")
@@ -227,6 +287,16 @@ class SessionViewTests(TestCase):
         query = parse_qs(urlparse(debug_url).query)
         self.assertEqual(query["project"], [str(hitch_project.pk)])
         self.assertNotEqual(query["project"], [str(session_project.pk)])
+        self.assertContains(response, "data-slash-btw", count=1)
+        btw_url = cast(str, cast(Any, response).context["btw_url"])
+        query = parse_qs(urlparse(btw_url).query)
+        self.assertEqual(query["project"], [str(session_project.pk)])
+        self.assertIn("http://testserver/sessions/thread-1/", query["prompt"][0])
+        self.assertTrue(query["prompt"][0].endswith("Question: "))
+        dialog = self.client.get(btw_url)
+        self.assertEqual(dialog.context["initial_new_session_prompt"], query["prompt"][0])
+        self.assertEqual(dialog.context["new_session_cancel_url"], reverse("session", args=["thread-1"]))
+        self.assertFalse(dialog.context["current_new_session_auto_pr"])
 
     @patch("hitch.main.repos.discover_repos", return_value=[Path("/tmp/other")])
     @patch("hitch.main.views.common.Codex")
@@ -262,6 +332,10 @@ class SessionViewTests(TestCase):
         self.assertEqual(response.status_code, 200)
         debug_url = cast(str, cast(Any, response).context["debug_chat_url"])
         query = parse_qs(urlparse(debug_url).query)
+        self.assertNotIn("project", query)
+        self.assertEqual(query["cwd"], ["/tmp/repo"])
+        btw_url = cast(str, cast(Any, response).context["btw_url"])
+        query = parse_qs(urlparse(btw_url).query)
         self.assertNotIn("project", query)
         self.assertEqual(query["cwd"], ["/tmp/repo"])
 

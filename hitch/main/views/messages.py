@@ -17,7 +17,7 @@ from django.shortcuts import redirect
 from django.views.decorators.http import require_http_methods
 from openai_codex.errors import InvalidRequestError
 
-from hitch.main import caches
+from hitch.main import caches, repos
 from hitch.main.models import (
     Project,
     SessionMetadata,
@@ -48,7 +48,6 @@ from hitch.main.sessions.session_pr_plan import (
     _ROLLOUT_COLLABORATION_MODE_NOT_PROVIDED,
     _auto_pr_enabled_for_session,
     _count_user_entries,
-    _fix_pr_url_for_thread,
     _thread_plan_mode_state,
 )
 from hitch.main.sessions.session_resume import (
@@ -58,6 +57,7 @@ from hitch.main.sessions.session_resume import (
     _metadata_rollout_path_indicates_archived,
     _record_session_unarchived,
     _restore_archived_session_for_rejected_turn,
+    _rollout_path_for_session_detail,
     _session_detail_metadata,
     _thread_resume_archived_error,
     _unarchive_session_for_turn,
@@ -68,7 +68,6 @@ from hitch.main.sessions.session_settings import (
     _stored_settings,
 )
 from hitch.main.sessions.settings_cookies import (
-    SettingsValues,
     _valid_web_search_mode_or_default,
 )
 from hitch.main.views import common
@@ -88,26 +87,13 @@ _DEFAULT_COLLABORATION_MODE = "default"
 class _MessageSubmission:
     intent: _MessageIntent
     collaboration_mode: str
-    pr_now_activation: bool
-    fix_pr_activation: bool
-    qa_activation: bool
-    agent_task_activation: bool
-    has_input_images: bool
 
 
 def _message_submission(
     request: HttpRequest,
 ) -> tuple[_MessageSubmission | None, str | None]:
     intent = _message_intent(request)
-    pr_activation = intent.pr_activation
-    pr_now_activation = intent.pr_now_activation
-    fix_pr_activation = intent.fix_pr_activation
-    qa_activation = intent.qa_activation
-    agent_task_activation = (
-        pr_activation or pr_now_activation or qa_activation or fix_pr_activation
-    )
-    has_input_images = common._has_input_image_uploads(request)
-    if not intent.prompt and not has_input_images:
+    if not intent.prompt and not common._has_input_image_uploads(request):
         return None, "prompt is required"
 
     collaboration_mode = request.POST.get("collaboration_mode", "").strip().lower()
@@ -124,22 +110,9 @@ def _message_submission(
         return None, "invalid collaboration mode"
     if collaboration_mode and intent.plan_mode and intent.explicit_plan_mode:
         return None, "collaboration mode conflicts with plan mode"
-    if agent_task_activation and collaboration_mode:
-        return None, "review and PR tasks conflict with collaboration mode"
-    if collaboration_mode or agent_task_activation:
+    if collaboration_mode:
         intent = intent._replace(plan_mode=False)
-    return (
-        _MessageSubmission(
-            intent=intent,
-            collaboration_mode=collaboration_mode,
-            pr_now_activation=pr_now_activation,
-            fix_pr_activation=fix_pr_activation,
-            qa_activation=qa_activation,
-            agent_task_activation=agent_task_activation,
-            has_input_images=has_input_images,
-        ),
-        None,
-    )
+    return _MessageSubmission(intent, collaboration_mode), None
 
 
 def _metadata_cwd_is_disallowed(metadata: SessionMetadata | None) -> bool:
@@ -161,21 +134,6 @@ class _TurnRejectedError(Exception):
     def __init__(self, response: HttpResponse) -> None:
         super().__init__()
         self.response = response
-
-
-def _stored_model_and_effort(resumed: Any, settings: SettingsValues) -> tuple[str, str]:
-    """Return one atomic recorded pair, or the request settings pair."""
-    recorded = getattr(resumed, "model_config", None)
-    if recorded is not None:
-        model = string_value(recorded.model)
-        effort = string_value(recorded.reasoning_effort)
-        if model or effort:
-            return model, effort
-    model = string_value(getattr(resumed, "model", None))
-    effort = string_value(getattr(resumed, "reasoning_effort", None))
-    if model or effort:
-        return model, effort
-    return settings.model, settings.reasoning_effort
 
 
 def _steer_instance_with_input_images(
@@ -214,36 +172,37 @@ def send_message(request: HttpRequest, session_id: str) -> HttpResponse:
     if submission is None:
         return HttpResponseBadRequest(submission_error or "invalid message")
     intent = submission.intent
-    pr_now_activation = submission.pr_now_activation
-    fix_pr_activation = submission.fix_pr_activation
-    qa_activation = submission.qa_activation
-    agent_task_activation = submission.agent_task_activation
     prompt = intent.prompt
+    # A plain form POST must also divert side questions before steering a worker.
+    parts = prompt.split(maxsplit=1)
+    if parts and parts[0].lower() == "/btw":
+        source = _session_detail_metadata(session_id)
+        url = common._btw_new_session_url(
+            request,
+            session_id,
+            source.project if source else None,
+            source.cwd if source else None,
+            {str(path) for path in repos.discover_repos()},
+            rollout_path=_rollout_path_for_session_detail(session_id, source),
+            question=parts[1] if len(parts) > 1 else "",
+        )
+        return redirect(url)
     plan_mode = intent.plan_mode
     collaboration_mode = submission.collaboration_mode
-    has_input_images = submission.has_input_images
     run_ignoring_database_locks(
         lambda: reconciliation.reconcile_dead_for_thread(session_id),
         description="send-message dead-worker reconcile",
     )
-    if agent_task_activation and has_input_images:
-        return HttpResponseBadRequest(
-            "image attachments are not supported for review or PR tasks"
-        )
     settings = _stored_settings(request)
     raw_active = request.POST.get("active_instance", "").strip()
     active_instance = None
     instance_id: int | None = None
     if raw_active:
-        if agent_task_activation:
-            return HttpResponseBadRequest("review and PR tasks require an idle session")
         instance_id, error = _parse_instance_id(raw_active)
         if error is not None or instance_id is None:
             return HttpResponseBadRequest(error or "invalid instance id")
     else:
         active_instance = codex_pool.latest_active_for_thread(session_id)
-        if active_instance is not None and agent_task_activation:
-            return HttpResponseBadRequest("review and PR tasks require an idle session")
     input_image_paths, input_image_error = common._save_posted_input_images(request)
     if input_image_error is not None:
         return HttpResponseBadRequest(input_image_error)
@@ -391,7 +350,6 @@ def send_message(request: HttpRequest, session_id: str) -> HttpResponse:
         thread_awaits_plan_approval = thread_plan_state.awaiting_approval
         if (
             not collaboration_mode
-            and intent.allow_pending_plan_default
             and thread_plan_state.active
             and not thread_awaits_plan_approval
             and intent.explicit_plan_mode
@@ -400,21 +358,15 @@ def send_message(request: HttpRequest, session_id: str) -> HttpResponse:
             collaboration_mode = _DEFAULT_COLLABORATION_MODE
         elif (
             not collaboration_mode
-            and intent.allow_pending_plan_default
             and thread_plan_state.active
             and (thread_awaits_plan_approval or not intent.explicit_plan_mode)
         ):
             plan_mode = True
-        elif (
-            not collaboration_mode
-            and intent.allow_pending_plan_default
-            and not intent.explicit_plan_mode
-        ):
+        elif not collaboration_mode and not intent.explicit_plan_mode:
             plan_mode = False
         if (
             thread_awaits_plan_approval
             and not collaboration_mode
-            and intent.allow_pending_plan_default
             and not intent.explicit_plan_mode
             and prompt == common._PLAN_APPROVAL_PROMPT
         ):
@@ -422,7 +374,7 @@ def send_message(request: HttpRequest, session_id: str) -> HttpResponse:
             plan_mode = False
         # A disk resume carries the thread's model/effort only when Hitch
         # recorded a prior CodexInstance for it. For model-sensitive turns
-        # (plan, default collaboration, QA/PR) on threads Hitch never tracked --
+        # (plan or default collaboration) on threads Hitch never tracked --
         # imported or CLI-created -- recover the thread's actual model with a
         # one-off live resume, matching the old path that used the resumed model
         # (and the live models catalog) in preference to the request's cookie.
@@ -431,11 +383,7 @@ def send_message(request: HttpRequest, session_id: str) -> HttpResponse:
         override_model = metadata.model if metadata is not None else ""
         if (
             used_disk_resume
-            and (
-                plan_mode
-                or collaboration_mode == _DEFAULT_COLLABORATION_MODE
-                or agent_task_activation
-            )
+            and (plan_mode or collaboration_mode == _DEFAULT_COLLABORATION_MODE)
             and not string_value(getattr(resumed, "model", None))
             and not override_model
         ):
@@ -487,7 +435,7 @@ def send_message(request: HttpRequest, session_id: str) -> HttpResponse:
             if previous_instance is not None
             else common._developer_instructions_for_project(settings, session_project)
         )
-        configured_web_search_mode = _valid_web_search_mode_or_default(
+        web_search_mode = _valid_web_search_mode_or_default(
             settings.web_search_mode
         )
         previous_web_search_mode = (
@@ -495,64 +443,10 @@ def send_message(request: HttpRequest, session_id: str) -> HttpResponse:
             if previous_instance is not None
             else ""
         )
-        web_search_mode = (
-            previous_web_search_mode
-            if agent_task_activation and not configured_web_search_mode
-            else configured_web_search_mode
-        )
         should_forward_web_search_mode = bool(web_search_mode) or bool(
             previous_web_search_mode
         )
         auto_pr_enabled = _auto_pr_enabled_for_session(session_id)
-        if agent_task_activation:
-            task_model, task_reasoning_effort = _stored_model_and_effort(
-                resumed, settings
-            )
-            if fix_pr_activation:
-                pr_url = _fix_pr_url_for_thread(session_id)
-                if not pr_url:
-                    raise _TurnRejectedError(
-                        HttpResponseBadRequest(
-                            "fix-pr requires an opened PR for this session"
-                        )
-                    )
-                task = agent_tasks.watch_pr_task(pr_url)
-            elif pr_now_activation:
-                task = agent_tasks.publish_pr_task()
-            else:
-                task = agent_tasks.review_task(
-                    prepare_pull_request=not qa_activation
-                )
-            missing_tool = next((
-                name for name in ("watch_pr", "unwatch_pr")
-                if task.requires_pr_watch and not thread_has_dynamic_tool(
-                    session_id, namespace="hitch", name=name,
-                )
-            ), "")
-            if missing_tool:
-                raise _TurnRejectedError(
-                    HttpResponseBadRequest(
-                        f"hitch.{missing_tool} is unavailable for this session; "
-                        "start a new session before publishing or watching a PR"
-                    )
-                )
-            task_kwargs: turn_startup.TurnOptions = {
-                "cwd": cwd,
-                "prompt": task.prompt,
-                "sandbox_policy": sandbox_policy or None,
-                "model": task_model or None,
-                "reasoning_effort": task_reasoning_effort or None,
-                "developer_instructions": developer_instructions or None,
-                "hitch_extra_instructions": hitch_instructions_for_turn(settings.hitch_extra_instructions),
-                "enable_memories": settings.enable_memories,
-                "user_message_index": _count_user_entries(thread_entries),
-                "agent_kind": task.agent_kind,
-            }
-            if should_forward_web_search_mode:
-                task_kwargs["web_search_mode"] = web_search_mode
-            startup.spawn(approval=RequestApproval(settings.approval_mode), **task_kwargs)
-            record_session_unarchived_for_accepted_turn()
-            return redirect("session", session_id=session_id)
         automatic_pr_available = bool(
             auto_pr_enabled
             and not plan_mode

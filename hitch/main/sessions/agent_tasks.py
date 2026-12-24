@@ -1,11 +1,11 @@
-"""Ordinary visible-agent tasks used by review and PR shortcuts."""
+"""PR watch tasks and stage detection for current and historical turns."""
 
 from __future__ import annotations
 
 from dataclasses import dataclass
 
-from hitch.main.sessions.pr_prompts import PR_SLASH_PROMPT, PR_WATCH_FOLLOW_UP_INSTRUCTIONS
-from hitch.main.sessions.review_prompts import optional_review_prompt
+from hitch.main.sessions.pr_prompts import PR_PUBLISH_PROMPT, PR_WATCH_FOLLOW_UP_INSTRUCTIONS
+from hitch.main.sessions.review_prompts import REVIEW_PROMPT
 
 REVIEW_AGENT_KIND = "review_guidance"
 PR_PUBLISH_AGENT_KIND = "pr_publish"
@@ -19,28 +19,6 @@ _PR_WATCH_PROMPT_PREFIX = "Drive the follow-up for this pull request:"
 class AgentTask:
     prompt: str
     agent_kind: str
-    requires_pr_watch: bool
-
-
-def review_task(*, prepare_pull_request: bool, pr_title: str = "") -> AgentTask:
-    prompt = optional_review_prompt(prepare_pull_request=prepare_pull_request)
-    if pr_title := " ".join(pr_title.split()):
-        prompt = f"{prompt}\n\nUse this pull request title: {pr_title}"
-    return AgentTask(
-        prompt=prompt,
-        agent_kind=(
-            PR_PUBLISH_AGENT_KIND if prepare_pull_request else REVIEW_AGENT_KIND
-        ),
-        requires_pr_watch=prepare_pull_request,
-    )
-
-
-def publish_pr_task() -> AgentTask:
-    return AgentTask(
-        prompt=PR_SLASH_PROMPT,
-        agent_kind=PR_PUBLISH_AGENT_KIND,
-        requires_pr_watch=True,
-    )
 
 
 def watch_pr_task(url: str) -> AgentTask:
@@ -56,7 +34,6 @@ def watch_pr_task(url: str) -> AgentTask:
             f"changes. {PR_WATCH_FOLLOW_UP_INSTRUCTIONS}"
         ),
         agent_kind=PR_WATCH_AGENT_KIND,
-        requires_pr_watch=True,
     )
 
 
@@ -72,7 +49,6 @@ def terminal_pr_task(url: str, *, merged: bool) -> AgentTask:
             "If no requested work remains, report the result."
         ),
         agent_kind=PR_WATCH_AGENT_KIND,
-        requires_pr_watch=False,
     )
 
 
@@ -86,9 +62,8 @@ def stage_for_agent_kind(agent_kind: str) -> str:
 
 def stage_for_agent_prompt(prompt: str) -> str:
     text = prompt.strip()
-    if text.startswith(_PR_WATCH_PROMPT_PREFIX) or PR_SLASH_PROMPT in text:
+    if text.startswith(_PR_WATCH_PROMPT_PREFIX) or PR_PUBLISH_PROMPT in text:
         return "pr"
-    review_prompt = optional_review_prompt(prepare_pull_request=False)
-    if text == review_prompt:
+    if text == REVIEW_PROMPT:
         return "qa"
     return ""

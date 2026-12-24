@@ -6,7 +6,7 @@ Status: Draft
 
 ### 1.1 Purpose
 
-Define the ordinary visible-agent turns used by QA and pull-request shortcuts
+Define the ordinary visible-agent turns used by Auto-PR
 and their optional delegation through Codex's native subagents.
 
 ### 1.2 Definitions
@@ -15,7 +15,6 @@ and their optional delegation through Codex's native subagents.
   native Codex subagent it chooses to involve.
 - Review-guidance turn: An ordinary visible coding turn that asks the coding
   agent to review changes and delegate review as it sees fit.
-- Review trigger: `/qa`, `/pr`, or Auto-PR.
 
 ## 2. Goals and Non-Goals
 
@@ -23,7 +22,7 @@ and their optional delegation through Codex's native subagents.
 
 - Let the coding agent decide when an independent review is useful.
 - Keep review delegation inside Codex's native subagent lifecycle.
-- Preserve review and PR shortcuts as visible, steerable, stoppable agent turns.
+- Keep review and publication visible, steerable, and stoppable.
 - Preserve the source session's effective model and execution settings.
 
 ### 2.2 Non-Goals
@@ -66,40 +65,22 @@ and their optional delegation through Codex's native subagents.
 
 ### 3.3 Ordinary Review and PR Turns
 
-- `REVIEW-trigger-guidance`: `/qa` starts one ordinary visible review-guidance
-  turn on the selected session checkout. The turn leaves delegation to the
-  coding agent and asks it to assess findings, fix valid issues, and run
-  relevant tests.
-- `REVIEW-pr-guidance`: `/pr` starts one ordinary visible turn that combines
-  optional review guidance with PR preparation, Codex-owned publication, and
-  the agent-invoked `hitch.watch_pr` cycle.
-- `REVIEW-pr-now`: `/pr-now` starts the same publication/watch task without the
-  optional review guidance.
-- `REVIEW-fix-pr`: `/fix-pr` starts an ordinary visible follow-up turn for the
-  PR currently registered to the session. It does not infer or create a PR when
-  no registered identity exists.
 - `REVIEW-auto-guidance`: Auto-PR adds review and
   publication/watch context through the editable Hitch extra instructions in
   the original coding turn's developer instructions. The default guidance
   completes the selected workflow in that turn and suppresses automatic work
   in Plan mode. Clearing the setting disables added Hitch instructions.
   Submitted user messages are not augmented. Hitch does not launch a follow-up
-  turn or track a framework trigger. Explicit review/PR shortcuts remain user
-  requests independently of this setting.
-- `REVIEW-trigger-settings`: Manual review/PR turns retain the session's model,
-  reasoning effort, developer instructions, sandbox, approval, memory,
-  web-search, and message-index settings. Automatic guidance runs under the
-  original coding turn's settings.
-- `REVIEW-selected-checkout`: Review and PR tasks inspect the selected session
-  checkout as it exists. Starting them does not Auto-pull or create a separate
-  clean worktree first.
+  turn or track a framework trigger.
+- `REVIEW-trigger-settings`: Automatic guidance runs under the original
+  coding turn's settings.
 - `REVIEW-ordinary-control`: Steering is sent directly to the active worker and
   falls back to a normal follow-up if the worker settles during delivery. Stop
   uses the normal visible-turn graceful and force-stop behavior. There is no
   framework steering queue or recovery narration.
 - `REVIEW-visible-stage`: Active tagged review and publication turns display QA
   and PR stages respectively and appear in the ordinary session transcript.
-- `REVIEW-no-framework-loop`: These triggers create no background PR/QA workflow,
+- `REVIEW-no-framework-loop`: Auto-PR creates no background PR/QA workflow,
   hidden reviewer, framework-managed repair turn, or repeated review loop.
 - `REVIEW-no-local-merge`: Review and PR tasks never apply session changes
   directly to another local branch.
@@ -112,8 +93,7 @@ and their optional delegation through Codex's native subagents.
 - `REVIEW-accept-native`: Delegating review uses Codex's native `spawn_agent`
   path and returns findings to the coding agent without Hitch review-runtime
   processes or callbacks.
-- `REVIEW-accept-ordinary-turns`: `/qa`, `/pr`, `/pr-now`, `/fix-pr`,
-  and Auto-PR run as ordinary visible turns with normal steering, stopping, and
-  failure display.
+- `REVIEW-accept-ordinary-turns`: Auto-PR runs in an ordinary visible turn
+  with normal steering, stopping, and failure display.
 - `REVIEW-accept-no-loop`: Reviewer findings alone never cause Hitch to start a
   framework-managed repair or another review run.

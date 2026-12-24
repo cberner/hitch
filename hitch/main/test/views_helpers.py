@@ -48,12 +48,6 @@ _SELECTED_PROJECT_COOKIE = "hitch_selected_project_id"
 _VISIBLE_SESSION_PROJECTS_COOKIE = "hitch_visible_session_project_ids"
 _SHOW_NO_PROJECT_SESSIONS_COOKIE = "hitch_show_no_project_sessions"
 _ENABLE_MEMORIES_COOKIE = "hitch_enable_memories"
-_PR_PROMPT = (
-    "Rebase on the default branch, clean it up, and then open a PR"
-)
-_QA_PROMPT = (
-    "Ask the coding agent to inspect the changes and optionally use a reviewer subagent"
-)
 
 
 class _FailingUploadWriter:

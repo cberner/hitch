@@ -1487,6 +1487,7 @@
             position: relative;
             flex: 0 0 auto;
         }
+        .composer .plan-toggle,
         .composer .slash-trigger {
             width: 2.6rem;
             min-width: 2.6rem;
@@ -1498,13 +1499,15 @@
             font-weight: 700;
             line-height: 1;
         }
+        .composer .plan-toggle { font-size: 0.8rem; }
+        .composer .plan-toggle:hover,
         .composer .slash-trigger:hover,
         .composer .slash-trigger[aria-expanded="true"] {
             background: var(--surface-2);
             border-color: var(--accent);
             color: var(--text);
         }
-        .composer[data-plan-mode="true"] .slash-trigger {
+        .composer .plan-toggle[aria-pressed="true"] {
             background: var(--accent);
             border-color: var(--accent);
             color: var(--accent-fg);
@@ -1522,32 +1525,18 @@
             box-shadow: var(--shadow-lg);
         }
         .slash-menu[hidden] { display: none; }
-        .composer .slash-menu button {
-            width: 100%;
-            display: flex;
-            flex-direction: column;
-            align-items: flex-start;
-            gap: 0.15rem;
-            min-height: 0;
+        .slash-menu a {
+            display: block;
             padding: 0.55rem 0.65rem;
-            border: 0;
             border-radius: 6px;
-            background: transparent;
             color: var(--text);
-            text-align: left;
-            cursor: pointer;
-        }
-        .composer .slash-menu button:hover,
-        .composer .slash-menu button:focus {
-            outline: none;
-            background: var(--surface-2);
-        }
-        .slash-menu button[aria-checked="true"] {
-            background: var(--accent-soft);
-        }
-        .slash-menu-title {
+            text-decoration: none;
             font-weight: 600;
             font-size: 0.9rem;
+        }
+        .slash-menu a:hover,
+        .slash-menu a:focus {
+            background: var(--surface-2);
         }
 
         .empty-thread {
@@ -1948,6 +1937,7 @@
                 min-width: 100%;
             }
             .composer-command,
+            .composer .plan-toggle,
             .composer-attachment,
             .composer button.composer-attachment-clear,
             .composer button[data-composer-submit],
