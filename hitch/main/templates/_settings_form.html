@@ -59,6 +59,13 @@
         <input type="number" name="disk_usage_max_percent" value="{{ current_disk_usage_max_percent }}" min="0.1" max="100" step="0.1" inputmode="decimal" required>
     </label>
     <label>
+        Worker memory limit
+        <input type="hidden" name="initial_worker_memory_max" value="{{ current_worker_memory_max }}">
+        <input type="text" name="worker_memory_max" value="{{ current_worker_memory_max }}" placeholder="{{ default_worker_memory_max }}"
+               pattern="{{ worker_memory_pattern }}" aria-describedby="worker-memory-help" autocomplete="off">
+        <span id="worker-memory-help">Applies to each new systemd worker on this server. Enter a whole percentage of RAM (1–100%) or a size such as 512M, 8G or 1T. Leave blank for the default.</span>
+    </label>
+    <label>
         Project
         <select name="selected_project" data-settings-project-select>
             <option value="" {% if not current_project_id %}selected{% endif %}>All projects</option>

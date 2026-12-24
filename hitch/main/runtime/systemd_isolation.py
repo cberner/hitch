@@ -21,7 +21,7 @@ from typing import Any, BinaryIO
 
 from django.conf import settings
 
-from hitch.main.models import CodexInstance
+from hitch.main.models import CodexInstance, GlobalSettings
 from hitch.main.runtime import codex_pool
 
 logger = logging.getLogger(__name__)
@@ -265,6 +265,23 @@ def _stderr_log_path(stderr_capture: BinaryIO) -> str | None:
 def _worker_slice() -> str:
     return str(getattr(settings, "CODEX_WORKER_SLICE", "") or "").strip()
 
+def saved_worker_memory_max() -> str:
+    return (
+        GlobalSettings.objects.filter(pk=GlobalSettings.SINGLETON_PK)
+        .values_list("worker_memory_max", flat=True)
+        .first()
+        or ""
+    )
+
+
+def default_worker_memory_max() -> str:
+    return str(settings.CODEX_WORKER_MEMORY_MAX or "").strip()
+
+
+def worker_memory_max() -> str:
+    return saved_worker_memory_max() or default_worker_memory_max()
+
+
 def _is_finite_limit(value: str) -> bool:
     """Whether a cgroup limit value actually bounds the unit.
 
@@ -290,9 +307,9 @@ def _limit_property(name: str, value: str, *, declarative: bool) -> str | None:
     return None
 
 def _memory_cgroup_properties(
-    high_setting: str, max_setting: str, swap_setting: str, *, declarative: bool = False
+    high: str, hard: str, swap: str, *, declarative: bool = False
 ) -> list[str]:
-    """Build systemd memory-cgroup properties for the named settings.
+    """Build systemd memory-cgroup properties for the configured limits.
 
     ``MemoryAccounting=yes`` must accompany any ``MemoryHigh``/``MemoryMax``:
     hosts with ``DefaultMemoryAccounting=no`` (or a legacy cgroup v1 hierarchy)
@@ -315,9 +332,9 @@ def _memory_cgroup_properties(
     per-worker unit and the aggregate slice share this builder so their
     accounting/limit/swap handling cannot drift apart.
     """
-    high = str(getattr(settings, high_setting, "") or "").strip()
-    hard = str(getattr(settings, max_setting, "") or "").strip()
-    swap = str(getattr(settings, swap_setting, "") or "").strip()
+    high = str(high or "").strip()
+    hard = str(hard or "").strip()
+    swap = str(swap or "").strip()
     # Swap is only a real cap below a finite hard ceiling; otherwise it is
     # unset (and, in declarative mode, reset to unlimited rather than left at a
     # stale value).
@@ -341,9 +358,9 @@ def _systemd_worker_slice_properties() -> list[str]:
     # build it declaratively: a cleared cap resets to ``infinity`` rather than
     # leaving a stale runtime value (and misleading the hierarchy warning).
     return _memory_cgroup_properties(
-        "CODEX_WORKER_SLICE_MEMORY_HIGH",
-        "CODEX_WORKER_SLICE_MEMORY_MAX",
-        "CODEX_WORKER_SLICE_MEMORY_SWAP_MAX",
+        high=settings.CODEX_WORKER_SLICE_MEMORY_HIGH,
+        hard=settings.CODEX_WORKER_SLICE_MEMORY_MAX,
+        swap=settings.CODEX_WORKER_SLICE_MEMORY_SWAP_MAX,
         declarative=True,
     )
 

@@ -571,7 +571,8 @@ class GlobalSettings(models.Model):
 
     SINGLETON_PK: ClassVar[int] = 1
 
-    disk_usage_max_percent = models.FloatField(default=20.0)
+    disk_usage_max_percent = models.FloatField(null=True, blank=True)
+    worker_memory_max = models.CharField(max_length=8, blank=True)
     updated_at = models.DateTimeField(auto_now=True)
 
     @override

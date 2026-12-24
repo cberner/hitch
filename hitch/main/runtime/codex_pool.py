@@ -1946,7 +1946,7 @@ def _parse_memory_bytes(value: str) -> int | None:
         return None
 
 
-def _effective_swap_cap(max_setting: str, swap_setting: str) -> str | None:
+def _effective_swap_cap(hard: str, swap: str) -> str | None:
     """Return the ``MemorySwapMax`` value a unit will actually enforce, if any.
 
     Mirrors :func:`_memory_cgroup_properties`: the swap cap is only emitted
@@ -1954,8 +1954,8 @@ def _effective_swap_cap(max_setting: str, swap_setting: str) -> str | None:
     real hard cap reports ``None`` — it leaves swap unlimited regardless of the
     setting.
     """
-    hard = str(getattr(settings, max_setting, "") or "").strip()
-    swap = str(getattr(settings, swap_setting, "") or "").strip()
+    hard = str(hard or "").strip()
+    swap = str(swap or "").strip()
     if swap and systemd_isolation._is_finite_limit(hard):
         return swap
     return None
@@ -1976,18 +1976,16 @@ def _warn_on_swap_cap_hierarchy() -> None:
       gets no swap despite the cleared setting.
     """
     slice_swap = _effective_swap_cap(
-        "CODEX_WORKER_SLICE_MEMORY_MAX",
-        "CODEX_WORKER_SLICE_MEMORY_SWAP_MAX",
+        settings.CODEX_WORKER_SLICE_MEMORY_MAX,
+        settings.CODEX_WORKER_SLICE_MEMORY_SWAP_MAX,
     )
     # No enforced, finite slice cap means the slice imposes no swap restriction
     # the worker could be surprised by.
     if slice_swap is None or not systemd_isolation._is_finite_limit(slice_swap):
         return
 
-    worker_swap = _effective_swap_cap(
-        "CODEX_WORKER_MEMORY_MAX",
-        "CODEX_WORKER_MEMORY_SWAP_MAX",
-    )
+    worker_hard = systemd_isolation.worker_memory_max()
+    worker_swap = _effective_swap_cap(worker_hard, settings.CODEX_WORKER_MEMORY_SWAP_MAX)
     if worker_swap is not None and systemd_isolation._is_finite_limit(worker_swap):
         # The worker imposes its own finite swap cap.
         if worker_swap == "0":
@@ -2013,7 +2011,6 @@ def _warn_on_swap_cap_hierarchy() -> None:
 
     # The worker has a finite hard cap but leaves swap unlimited (the setting is
     # cleared or ``infinity``) — an opt-out the slice silently overrides.
-    worker_hard = str(getattr(settings, "CODEX_WORKER_MEMORY_MAX", "") or "").strip()
     worker_swap_raw = str(
         getattr(settings, "CODEX_WORKER_MEMORY_SWAP_MAX", "") or ""
     ).strip()
@@ -2223,9 +2220,9 @@ def _systemd_scope_argv(
     argv.extend(
         f"--property={property_value}"
         for property_value in systemd_isolation._memory_cgroup_properties(
-            "CODEX_WORKER_MEMORY_HIGH",
-            "CODEX_WORKER_MEMORY_MAX",
-            "CODEX_WORKER_MEMORY_SWAP_MAX",
+            high=settings.CODEX_WORKER_MEMORY_HIGH,
+            hard=systemd_isolation.worker_memory_max(),
+            swap=settings.CODEX_WORKER_MEMORY_SWAP_MAX,
         )
     )
     argv.append("--")

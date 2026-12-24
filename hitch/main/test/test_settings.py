@@ -17,6 +17,7 @@ from openai_codex.generated.v2_all import ReasoningEffort
 
 from hitch.main import caches, context_processors
 from hitch.main.models import GlobalSettings, UserSettings
+from hitch.main.runtime import codex_pool, disk_cleanup
 from hitch.main.sessions import settings_cookies
 from hitch.main.sessions.hitch_instructions import DEFAULT_HITCH_EXTRA_INSTRUCTIONS
 from hitch.main.test.support import (
@@ -635,6 +636,55 @@ class UpdateSettingsViewTests(TestCase):
     def tearDown(self) -> None:
         _clear_models_cache()
         super().tearDown()
+
+    @override_settings(
+        CODEX_WORKER_MEMORY_MAX="45%",
+        CODEX_WORKER_MEMORY_SWAP_MAX="0",
+        HITCH_MAX_ALLOWED_DISK_SPACE_PERCENT=35,
+    )
+    def test_worker_memory_limit_applies_to_new_workers_and_clears_to_default(self) -> None:
+        _seed_models_cache([_model("gpt-5", is_default=True)])
+        url = reverse("update_settings")
+
+        def check_limit(value: str) -> None:
+            self.assertContains(
+                self.client.get(url),
+                f'name="worker_memory_max" value="{value}" placeholder="45%"',
+            )
+            argv = codex_pool._systemd_scope_argv(
+                systemd_run="systemd-run", scope_unit="worker.service", worker_argv=["worker"]
+            )
+            self.assertIn(f"--property=MemoryMax={value or '45%'}", argv)
+            self.assertIn("--property=MemorySwapMax=0", argv)
+
+        check_limit("")
+        self.assertEqual(self.client.post(url, {"worker_memory_max": "8g"}).status_code, 302)
+        check_limit("8G")
+        self.assertEqual(disk_cleanup._max_allowed_percent(), 35)
+
+        # A stale form with an unchanged blank field should only update disk usage.
+        self.client.post(
+            url,
+            {"initial_worker_memory_max": "", "worker_memory_max": "", "disk_usage_max_percent": "29"},
+        )
+        check_limit("8G")
+        self.assertEqual(disk_cleanup._max_allowed_percent(), 29)
+        self.client.post(url, {"worker_memory_max": "55%", "initial_worker_memory_max": "8G"})
+        self.client.post(url, {"disk_usage_max_percent": "30"})
+        check_limit("55%")
+        self.client.post(url, {"worker_memory_max": "", "initial_worker_memory_max": "55%"})
+        check_limit("")
+        self.assertEqual(disk_cleanup._max_allowed_percent(), 30)
+
+    def test_invalid_worker_memory_limit_rejects_entire_settings_update(self) -> None:
+        for invalid in ("0%", "101%", "-1G", "0M", "4", "2GB", "10000000T", "infinity"):
+            with self.subTest(invalid=invalid):
+                response = self.client.post(
+                    reverse("update_settings"),
+                    {"worker_memory_max": invalid, "disk_usage_max_percent": "30"},
+                )
+                self.assertEqual(response.status_code, 400)
+                self.assertFalse(GlobalSettings.objects.exists())
 
     @staticmethod
     def _effort_option(body: str, value: str) -> str:
