@@ -15,6 +15,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, BinaryIO
 
@@ -94,10 +95,29 @@ def _worker_unit_from_pid_cgroup(
             return match.group(0)
     return None
 
+def _worker_memory_limit(directory: Path) -> str:
+    try:
+        maximum = (directory / "memory.max").read_text().strip()
+        if maximum == "max":
+            return "The worker has no local memory cap, but shared memory limits may apply."
+        limit = int(maximum)
+        if limit > 0:
+            return f"The worker memory limit is {limit / 2**30:.2f} GiB ({limit} bytes)."
+    except (OSError, ValueError):
+        pass
+    return "Check memory.current and memory.max in the worker's cgroup."
+
+
+@dataclass(frozen=True)
+class WorkerOom:
+    kills: int
+    message: str
+
+
 def worker_oom_context(
     instance_id: int, *, membership: Path = Path("/proc/self/cgroup"),
     cgroup_root: Path = Path("/sys/fs/cgroup"),
-) -> str:
+) -> WorkerOom | None:
     """Report kernel OOM evidence only from this turn's dedicated cgroup."""
     try:
         for line in membership.read_text().splitlines():
@@ -109,15 +129,18 @@ def worker_oom_context(
                 continue
             directory = cgroup_root / group
             events = dict(line.split() for line in (directory / "memory.events").read_text().splitlines())
-            if int(events.get("oom_kill", 0)) > 0:
-                return (
+            kills = int(events.get("oom_kill", 0))
+            if kills > 0:
+                return WorkerOom(
+                    kills,
                     "Codex disconnected. Linux recorded an out-of-memory kill in this "
-                    "worker during the turn. Reduce concurrent memory-heavy commands "
-                    "and stop unused background processes before retrying."
+                    f"worker during the turn. {_worker_memory_limit(directory)} "
+                    "Reduce concurrent memory-heavy commands "
+                    "and stop unused background processes before retrying.",
                 )
     except (OSError, ValueError):
         pass
-    return ""
+    return None
 
 
 def _reap_scope_cgroup(instance: CodexInstance) -> None:

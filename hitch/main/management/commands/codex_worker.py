@@ -86,6 +86,7 @@ from hitch.main.runtime.app_server_pool import open_codex_resumed
 from hitch.main.runtime.codex_events import (
     GOAL_METHODS,
     TURN_DIFF_UPDATED_METHOD,
+    recent_oom_retries,
 )
 from hitch.main.runtime.codex_pool import (
     WorkerSqliteHome,
@@ -158,6 +159,8 @@ _APPROVE_ALL = "approve_all"
 _DENY_ALL = "deny_all"
 _USER_REVIEWER_APPROVAL_MODES = frozenset({_PROMPT_USER, _APPROVE_ALL})
 _CANCELLATION_POLL_INTERVAL = 0.1
+_OOM_RETRY_LIMIT = 2
+_OOM_MESSAGE_WINDOW = 10
 _CAPACITY_RETRY_INITIAL_SECONDS = 60
 _CAPACITY_RETRY_MAX_SECONDS = 30 * 60
 _CAPACITY_RETRY_PROMPT = (
@@ -339,7 +342,7 @@ class Command(BaseCommand):
             instance.ended_at = timezone.now()
             instance.error = repr(exc)
             if isinstance(exc, TransportClosedError) and (context := worker_oom_context(instance.pk)):
-                instance.error = f"{context}\n\n{exc!r}"
+                instance.error = f"{context.message}\n\n{exc!r}"
             _commit_terminal_status(instance)
             if instance.status == CodexInstance.STATUS_FAILED:
                 resolve_dangling_requests_for_instance(instance.pk)
@@ -593,15 +596,28 @@ def _run_turn(
         )
 
     try:
-        with open_codex_resumed(
-            lambda: Codex(config=config),
-            thread_id=instance.thread_id,
-            resume_kwargs=resume_kwargs,
-            configure=_configure,
-        ) as (codex, thread):
+        with contextlib.ExitStack() as server:
+            session = None
+            turn: TurnHandle | None = None
+            handled_oom_kills = 0
+            retry_kind = ""
             retry_delay = _CAPACITY_RETRY_INITIAL_SECONDS
             control_cursor = _SteerControlCursor()
             for attempt in itertools.count():
+                if session is None:
+                    session = server.enter_context(open_codex_resumed(
+                        lambda: Codex(config=config),
+                        thread_id=instance.thread_id,
+                        resume_kwargs=resume_kwargs,
+                        configure=_configure,
+                    ))
+                codex, thread = session
+                if turn is not None:
+                    if _cancel_requested:
+                        return Turn(id=turn.id, items=[], status=TurnStatus.interrupted)
+                    # Live model edits apply to subsequent attempts as well.
+                    model = instance.model or model
+                    effort = ReasoningEffort(instance.reasoning_effort) if instance.reasoning_effort else effort
                 override = session_model_override(instance.thread_id)
                 if override is not None:
                     model, reasoning_effort = override
@@ -611,7 +627,7 @@ def _run_turn(
                 final_turn = None
                 client_message_id = f"hitch-instance-{instance.pk}"
                 if attempt:
-                    client_message_id += f"-capacity-retry-{attempt}"
+                    client_message_id += f"-{retry_kind}-retry-{attempt}"
                 submission = (
                     notification_sequencer.begin_submission(
                         instance.thread_id,
@@ -667,6 +683,7 @@ def _run_turn(
                     cursor=control_cursor,
                 )
                 capacity_failure = CapacityFailureTracker(instance.thread_id, turn.id)
+                oom_context = None
                 try:
                     # A Stop click that landed before the turn handle existed sets the
                     # flag without us being able to call interrupt yet; act on it now
@@ -699,6 +716,15 @@ def _run_turn(
                                 sent_turn_ids=interrupt_forwarder.sent_turn_ids,
                                 send_lock=interrupt_forwarder.send_lock,
                             )
+                except TransportClosedError:
+                    # Only continue an accepted turn that lost its stream before completion.
+                    if final_turn is not None or _cancel_requested:
+                        raise
+                    oom_context = worker_oom_context(instance.pk)
+                    if oom_context is None or oom_context.kills <= handled_oom_kills:
+                        raise
+                    if recent_oom_retries(instance, messages=_OOM_MESSAGE_WINDOW) >= _OOM_RETRY_LIMIT:
+                        raise
                 finally:
                     if steer_forwarder is not None:
                         _stop_steer_control_forwarder(steer_forwarder)
@@ -706,6 +732,27 @@ def _run_turn(
                     if interrupt_forwarder is not None:
                         _stop_interrupt_forwarder(interrupt_forwarder)
                         interrupt_forwarder = None
+                if oom_context is not None:
+                    handled_oom_kills = oom_context.kills
+                    retry_kind = "oom"
+                    server.close()
+                    session = None
+                    if goal_forwarder is not None:
+                        goal_forwarder.join(timeout=0.5)
+                        goal_forwarder = None
+                    resolve_dangling_requests_for_instance(instance.pk)
+                    if _cancel_requested:
+                        return Turn(id=turn.id, items=[], status=TurnStatus.interrupted)
+                    _worker_log(instance.pk, f"resuming after OOM: {oom_context.message}")
+                    _write_event("error", {
+                        "threadId": instance.thread_id,
+                        "turnId": turn.id,
+                        "willRetry": True,
+                        "hitchOomRetry": True,
+                        "error": {"message": oom_context.message},
+                    })
+                    prompt = f"{oom_context.message} Continue the interrupted task from where you stopped."
+                    continue
                 if not capacity_failure.is_capacity_failure(final_turn) or _cancel_requested:
                     break
                 assert final_turn is not None
@@ -725,10 +772,8 @@ def _run_turn(
                 if not _wait_for_capacity_retry(retry_delay):
                     return Turn(id=final_turn.id, items=[], status=TurnStatus.interrupted)
                 retry_delay = min(retry_delay * 2, _CAPACITY_RETRY_MAX_SECONDS)
+                retry_kind = "capacity"
                 prompt = _CAPACITY_RETRY_PROMPT
-                # Live model edits apply to subsequent attempts as well.
-                model = instance.model or model
-                effort = ReasoningEffort(instance.reasoning_effort) if instance.reasoning_effort else effort
     finally:
         if steer_forwarder is not None:
             _stop_steer_control_forwarder(steer_forwarder)
@@ -854,7 +899,7 @@ def _forward_interrupt_if_requested(
 
 @dataclasses.dataclass(slots=True)
 class _SteerControlCursor:
-    # A worker may span several capacity retries; never replay delivered input.
+    # A worker may span several retries. Never replay delivered input.
     offset: int = 0
 
 
