@@ -3,6 +3,7 @@
 import django.db.models.deletion
 import hitch.main.models
 from django.db import migrations, models
+from django.db.migrations.exceptions import IrreversibleError
 
 
 def move_paths(apps, schema_editor):
@@ -16,11 +17,16 @@ def move_paths(apps, schema_editor):
 
 def restore_paths(apps, schema_editor):
     Project = apps.get_model("main", "Project")
+    host = hitch.main.models.current_host()
     for project in Project.objects.using(schema_editor.connection.alias).all():
-        checkout = project.checkouts.get()
+        checkout = project.checkouts.using(schema_editor.connection.alias).filter(host_id=host).first()
+        if checkout is None:
+            raise IrreversibleError(
+                f"Link project {project.pk} to a checkout on {host!r} before reverting to a single host."
+            )
         project.repo_path = checkout.repo_path
         project.git_common_dir = checkout.git_common_dir
-        project.save()
+        project.save(using=schema_editor.connection.alias)
 
 
 class Migration(migrations.Migration):

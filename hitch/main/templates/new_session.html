@@ -363,6 +363,9 @@
                 <label>
                     Project
                     <select name="project" required data-new-session-project>
+                        {% if unavailable_project %}
+                        <option value="" selected disabled>{{ unavailable_project.name }} unavailable here. Choose a project.</option>
+                        {% endif %}
                         {% for project in new_session_projects %}
                         <option
                             value="{{ project.pk }}"{% if project.pk == current_new_session_project_id %} selected{% endif %}
@@ -370,7 +373,7 @@
                         >{{ project.name }}</option>
                         {% endfor %}
                         <option
-                            value="{{ bare_repo_project_value }}"{% if not current_new_session_project_id %} selected{% endif %}
+                            value="{{ bare_repo_project_value }}"{% if not current_new_session_project_id and not unavailable_project %} selected{% endif %}
                             data-auto-pr-default="{% if current_auto_pr %}true{% else %}false{% endif %}"
                         >&lt;bare repo&gt;</option>
                     </select>

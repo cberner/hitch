@@ -14,7 +14,10 @@ only the authenticated central HTTP API. Remote daemons need no inbound port.
 
 - `HOST-identity` Each daemon has a stable operator-assigned ID. Upgrading
   assigns existing rows and project checkouts to the migrating host. An
-  unconfigured installation keeps SQLite and the ID `local`.
+  unconfigured installation keeps SQLite and the ID `local`. Pin the ID
+  locally before migration or serving. A mismatch blocks startup and
+  worktree cleanup. Reversing the checkout migration restores the migrating
+  host's paths and requires a checkout on that host for every project.
 - `HOST-project` A project may have one default checkout on each host. Link
   each checkout explicitly. Project settings, visibility, prompt history and
   Swarm follow the project ID. Matching filesystem paths alone confer no
@@ -22,9 +25,12 @@ only the authenticated central HTTP API. Remote daemons need no inbound port.
 - `HOST-placement` New session, project setup, account quota and process
   cleanup offer a host dropdown. New session preselects the online host
   with the fewest starting and running turns among linked checkouts for a
-  selected project. Prefer the server on ties. Exclude a daemon after ten
+  selected project. Honor the account selection for signed-in users and the
+  signed cookie for guests. If no linked host is online, return 503 with an
+  option to choose another project. Prefer the server on ties. Exclude a daemon after ten
   seconds without a poll. Pin submission to the displayed host even when
-  load changes. The chosen daemon discovers repositories,
+  load changes. Switching hosts keeps the selected project or requires
+  another explicit selection if unavailable. The chosen daemon discovers repositories,
   validates options, pulls, creates worktrees and starts workers locally.
   Side questions and debug links open on the originating host.
 - `HOST-owner` A thread belongs to its original host. Its daemon handles
@@ -36,7 +42,8 @@ only the authenticated central HTTP API. Remote daemons need no inbound port.
   work arrives. Reconnecting replaces an older poll for the same host.
   Bound waiting polls to preserve server capacity for streams, replies
   and ordinary requests. At capacity, continue checking for queued work
-  with short polls.
+  with short polls. Only event streams may send SSE reconnect frames.
+  Reject forwarded files with HTTP 503 when all streaming slots are busy.
   An unreachable owner returns 503. Hitch never starts a replacement turn
   elsewhere or automatically resubmits a browser POST.
 - `HOST-session-tool` The [session tool](session-tools.md) reads conversations

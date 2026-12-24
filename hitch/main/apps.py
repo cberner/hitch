@@ -1,6 +1,14 @@
-from typing import override
+from typing import Any, override
 
 from django.apps import AppConfig
+from django.conf import settings
+from django.db.models.signals import pre_migrate
+
+from hitch.main import checkouts
+
+
+def _pin_migration_host(**kwargs: Any) -> None:
+    checkouts.ensure_worktree_host()
 
 
 class MainConfig(AppConfig):
@@ -9,10 +17,16 @@ class MainConfig(AppConfig):
 
     @override
     def ready(self) -> None:
+        from hitch.main.runtime import server_lifecycle
         from hitch.main.runtime.app_server_pool import start_codex_pool_keepalive
         from hitch.main.runtime.maintenance import (
             start_maintenance_scheduler,
         )
+
+        if not settings.TESTING:
+            pre_migrate.connect(_pin_migration_host, sender=self)
+            if server_lifecycle.is_single_serving_process(include_wsgi_server_commands=True):
+                checkouts.ensure_worktree_host()
 
         # The keepalive self-gates to real server processes (where the shared
         # app-server pool is used), independent of whether the maintenance

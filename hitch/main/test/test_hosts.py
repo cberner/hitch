@@ -8,12 +8,17 @@ from types import SimpleNamespace
 from typing import override
 from unittest.mock import patch
 
+from django.contrib.auth import get_user_model
+from django.contrib.auth.models import AnonymousUser
 from django.core.exceptions import ImproperlyConfigured
+from django.db import connection
+from django.http import StreamingHttpResponse
 from django.test import LiveServerTestCase, RequestFactory, TestCase, TransactionTestCase, override_settings
+from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 
 from hitch.main.management.commands import hitch_daemon
-from hitch.main.models import ApprovalRequest, CodexInstance, Project, SessionMetadata
+from hitch.main.models import ApprovalRequest, CodexInstance, Project, SessionMetadata, UserSettings
 from hitch.main.remote_db.base import RemoteConnection, RemoteCursor
 from hitch.main.runtime import (
     app_server_pool,
@@ -23,10 +28,11 @@ from hitch.main.runtime import (
     host_refresh,
     reconciliation,
     routing,
+    streaming,
 )
 from hitch.main.sessions import session_index, session_stage_refresh, token_usage, turn_startup
 from hitch.main.sessions.session_metadata_display import _session_row_for_metadata
-from hitch.main.test.support import _make_project
+from hitch.main.test.support import _make_project, _seed_cookies
 from hitch.main.views import common
 from hitch.main.views import settings as settings_views
 from hitch.settings.hosts import host_tokens
@@ -193,6 +199,7 @@ class HostTests(TestCase):
     def test_auto_select_by_active_turns_and_override(self) -> None:
         factory = RequestFactory()
         request = factory.get("/sessions/new/")
+        request.user = AnonymousUser()
         with patch.dict(routing._seen, {"b": time.monotonic()}):
             self.assertEqual(routing._owner(request), "a")
             CodexInstance.all_hosts.update(host_id="a", status=CodexInstance.STATUS_STARTING)
@@ -202,6 +209,55 @@ class HostTests(TestCase):
             self.assertEqual(routing._owner(factory.get("/sessions/remote/?host=a")), "b")
             routing._seen["b"] -= 11
             self.assertEqual(routing._owner(request), "a")
+
+    def test_offline_project_does_not_default_to_another_repository(self) -> None:
+        with override_settings(HITCH_HOST_ID="b"):
+            remote = _make_project("Remote", "/remote")
+        _seed_cookies(self.client, hitch_selected_project_id=str(remote.pk))
+        self.assertContains(self.client.get("/sessions/new/"), "Choose another project", status_code=503)
+        with (
+            patch("hitch.main.repos.discover_repos", return_value=["/repo"]),
+            patch("hitch.main.caches._start_models_refresh_thread"),
+        ):
+            page = self.client.get("/sessions/new/?host=a")
+            self.assertContains(page, 'value="" selected disabled>Remote unavailable')
+            self.assertNotContains(page, f'value="{self.project.pk}" selected')
+            self.assertNotContains(page, 'value="__bare_repo__" selected')
+            page = self.client.get(f"/sessions/new/?host=a&project={self.project.pk}")
+            self.assertContains(page, f'value="{self.project.pk}" selected')
+        user = get_user_model().objects.create_user("viewer")
+        UserSettings.objects.create(user=user, selected_project=remote)
+        self.client.force_login(user)
+        _seed_cookies(self.client, hitch_selected_project_id=str(self.project.pk))
+        self.assertEqual(self.client.get("/sessions/new/").status_code, 503)
+
+    def test_forwarded_images_never_receive_event_stream_retries(self) -> None:
+        slots = threading.BoundedSemaphore(1)
+        content_type = "image/png"
+
+        def reply(job: routing.Job) -> None:
+            headers = [("Content-Type", content_type), ("Content-Length", "3")]
+            job.replies.put(({"done": False, "status": 200, "headers": headers, "cookies": []}, b""))
+            job.replies.put(({"done": False}, b"png"))
+            job.replies.put(({"done": True}, b""))
+
+        request = RequestFactory().get("/image/")
+        with patch.object(streaming, "LONG_REQUEST_SLOTS", slots), patch.object(routing, "_enqueue", reply):
+            image = routing._forward(request, "b")
+            assert isinstance(image, StreamingHttpResponse)
+            self.assertEqual(routing._forward(request, "b").status_code, 503)
+            content_type = "text/event-stream; charset=utf-8"
+            events = routing._forward(request, "b")
+            assert isinstance(events, StreamingHttpResponse)
+            self.assertIn(b"event: reconnect", b"".join(events))
+            events.close()
+            self.assertEqual(b"".join(image), b"png")
+            image.close()
+            content_type = "image/png"
+            unopened = routing._forward(request, "b")
+            self.assertEqual(unopened.status_code, 200)
+            unopened.close()
+            self.assertTrue(slots.acquire(blocking=False))
 
     def test_daemon_continues_each_index_source_after_a_capped_refresh(self) -> None:
         for archived in (False, True):
@@ -260,6 +316,32 @@ class HostTests(TestCase):
             append.assert_not_called()
         approval.refresh_from_db()
         self.assertEqual(approval.decision, ApprovalRequest.DECISION_ACCEPT)
+
+    def test_association_fetches_the_checkout_once_for_all_threads(self) -> None:
+        request = RequestFactory().get("/")
+        request.user = AnonymousUser()
+        threads = [SimpleNamespace(id=str(i), cwd="/other") for i in range(100)]
+        with (
+            patch.object(app_server_pool, "borrow_codex"),
+            patch.object(common, "_all_threads", side_effect=[threads, []]),
+            patch.object(settings_views, "same_repo_or_worktree", return_value=False) as match,
+            self.assertNumQueries(1),
+        ):
+            settings_views._associate_existing_sessions_with_project(self.project, request)
+        self.assertEqual(match.call_count, 100)
+        SessionMetadata.objects.create(thread_id="0", cwd="/old")
+        threads[-1].id = "remote"
+        with (
+            patch.object(app_server_pool, "borrow_codex"),
+            patch.object(common, "_all_threads", side_effect=[threads, []]),
+            patch.object(settings_views, "same_repo_or_worktree", return_value=True),
+            CaptureQueriesContext(connection) as queries,
+        ):
+            settings_views._associate_existing_sessions_with_project(self.project, request)
+        self.assertLessEqual(len(queries), 10)
+        self.assertEqual(SessionMetadata.objects.filter(project=self.project, cwd="/other").count(), 99)
+        self.remote.refresh_from_db()
+        self.assertEqual(self.remote.cwd, "/work")
 
     def test_link_project_on_second_host(self) -> None:
         with (

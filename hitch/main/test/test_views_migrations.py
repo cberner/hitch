@@ -12,10 +12,12 @@ from unittest.mock import call, patch
 
 from django.core.exceptions import FieldDoesNotExist
 from django.db import connection
+from django.db.migrations.exceptions import IrreversibleError
 from django.db.migrations.executor import MigrationExecutor
 from django.test import (
     SimpleTestCase,
     TransactionTestCase,
+    override_settings,
 )
 from django.utils import timezone
 
@@ -1812,3 +1814,23 @@ class RemoveRetiredAutomationMigrationTests(TransactionTestCase):
             self.assertTrue(row.codex_archived)
             self.assertTrue(row.archive_local_only)
             self.assertIsNotNone(row.codex_updated_at)
+
+
+@override_settings(HITCH_HOST_ID="central")
+class ProjectCheckoutMigrationTests(TransactionTestCase):
+    def test_rollback_uses_the_local_checkout(self) -> None:
+        executor = MigrationExecutor(connection)
+        leaf = executor.loader.graph.leaf_nodes("main")
+        self.addCleanup(lambda: MigrationExecutor(connection).migrate(leaf))
+        apps = executor.loader.project_state(leaf).apps
+        project = apps.get_model("main", "Project").objects.create(name="Linked")
+        checkouts = apps.get_model("main", "ProjectCheckout").objects
+        checkouts.create(project=project, host_id="remote", repo_path="/other")
+        target = [("main", "0090_host_ownership")]
+        with self.assertRaisesRegex(IrreversibleError, "Link project"):
+            executor.migrate(target)
+        checkouts.create(project=project, host_id="central", repo_path="/repo", git_common_dir="/repo/.git")
+        executor = MigrationExecutor(connection)
+        executor.migrate(target)
+        old = executor.loader.project_state(target).apps.get_model("main", "Project").objects.get()
+        self.assertEqual((old.repo_path, old.git_common_dir), ("/repo", "/repo/.git"))

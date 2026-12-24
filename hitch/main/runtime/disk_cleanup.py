@@ -176,6 +176,7 @@ def _prune_oversized_finished_event_logs() -> int:
 
 
 def _cleanup_candidates(*, now: datetime) -> list[_CleanupCandidate]:
+    checkouts.ensure_worktree_host()
     context = checkout_protection.snapshot(now=now)
     candidates: list[_CleanupCandidate] = []
     metadata_paths: set[str] = set()
