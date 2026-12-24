@@ -34,7 +34,6 @@ def hitch_instructions_for_turn(
     *,
     auto_pr_enabled: bool = False,
     plan_mode: bool = False,
-    pr_title: str = "",
 ) -> str:
     instructions = DEFAULT_HITCH_EXTRA_INSTRUCTIONS if override is None else override
     if not instructions.strip():
@@ -46,8 +45,6 @@ def hitch_instructions_for_turn(
     else:
         workflow = "None"
     context = f"Hitch workflow for this turn: {workflow}."
-    if auto_pr_enabled and not plan_mode and (title := " ".join(pr_title.split())):
-        context += f"\nRequested pull request title: {title}"
     return f"{context}\n\n{instructions}"
 
 

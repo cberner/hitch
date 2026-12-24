@@ -1553,8 +1553,7 @@ def prune_worker_logs_db(
 # source of the state-DB init races ``open_codex`` only retries after the fact.
 # ``borrow_codex`` instead keeps a small pool of long-lived app-servers warm and
 # hands one out per call, so the state DB is initialized once per pooled server
-# (the same property the auto-proposal scheduler gets from its single reused
-# app-server) and steady-state borrows do not even spawn a subprocess. Bursts
+# and steady-state borrows do not even spawn a subprocess. Bursts
 # past the cap still construct a private server (retrying a locked init) rather
 # than blocking or failing, so this only ever reduces init churn.
 

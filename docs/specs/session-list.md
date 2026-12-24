@@ -43,7 +43,7 @@ Status: Implemented
   local overrides; refreshes cannot restore them to the ordinary index.
   Show archived may reveal archived threads. Native subagents remain in the
   Agent picker instead of appearing as separate index rows, except for sessions
-  explicitly accepted from proposals.
+  accepted from proposals before Swarm replaced Inbox.
 - `LIST-local-archive-restore`: Unarchive and accepted follow-up submissions
   clear a local archive override when the rollout is already active in Codex.
   They do not attempt to move that rollout. Rejected submissions retain the

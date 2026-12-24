@@ -10,7 +10,7 @@ from django.test import SimpleTestCase, TestCase, override_settings
 from django.utils import timezone
 
 from hitch.main import checkouts, worktrees
-from hitch.main.models import CodexInstance, ProposedSession, SessionMetadata, SessionPullRequest
+from hitch.main.models import CodexInstance, SessionMetadata, SessionPullRequest
 from hitch.main.sessions import checkout_protection
 
 
@@ -106,9 +106,8 @@ class CheckoutRetentionTests(TestCase):
                         derived_stage=stage, codex_archived_at=archived_at,
                     )
                     if name == "promoted":
-                        ProposedSession.objects.create(
-                            outcome_status=ProposedSession.OUTCOME_ACCEPTED, accepted_session=metadata,
-                        )
+                        metadata.promoted = True
+                        metadata.save()
                     snapshot = checkout_protection.snapshot(now=now)
                     self.assertEqual(not snapshot.protects(metadata), removable)
                     with checkout_protection.removal_lease(cwd, aliases=(), changed_since=now) as acquired:
@@ -121,7 +120,7 @@ class CheckoutRetentionTests(TestCase):
             alias.symlink_to(checkout, target_is_directory=True)
             metadata = SessionMetadata.objects.create(thread_id="alias", cwd=str(alias))
             changed_since = timezone.now() + timedelta(hours=1)
-            for protection in ("visible", "worker", "watch", "terminal", "proposal"):
+            for protection in ("visible", "worker", "watch", "terminal"):
                 with self.subTest(protection=protection):
                     metadata.codex_archived = protection != "visible"
                     metadata.codex_archived_at = timezone.now() - timedelta(hours=2)
@@ -135,8 +134,6 @@ class CheckoutRetentionTests(TestCase):
                         record = SessionPullRequest.objects.create(
                             thread_id=protection, cwd=str(alias), state={key: True},
                         )
-                    elif protection == "proposal":
-                        ProposedSession.objects.create(source_session=metadata)
                     with checkout_protection.removal_lease(
                         str(checkout), aliases=(str(alias),), changed_since=changed_since,
                     ) as acquired:

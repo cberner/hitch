@@ -92,21 +92,23 @@ def set_session_project(request: HttpRequest, session_id: str) -> HttpResponse:
     project, error = common._posted_project(request.POST.get("project", ""))
     if error is not None:
         return HttpResponseBadRequest(error)
-    metadata = SessionMetadata.objects.filter(thread_id=session_id).first()
-    cwd = metadata.cwd if metadata is not None and metadata.cwd else ""
-    if not cwd:
-        stored_cwd = _read_thread_cwd(request, session_id)
-        if stored_cwd is None:
-            return HttpResponseBadRequest("session is archived or unknown")
-        cwd = stored_cwd
-    SessionMetadata.objects.update_or_create(
-        thread_id=session_id,
-        defaults={
-            "cwd": cwd,
-            "project": project,
-            "project_cleared": project is None,
-        },
-    )
+    # Project reassignment must not race the final eligibility check for a DM.
+    with session_lifecycle.hold(session_id):
+        metadata = SessionMetadata.objects.filter(thread_id=session_id).first()
+        cwd = metadata.cwd if metadata is not None and metadata.cwd else ""
+        if not cwd:
+            stored_cwd = _read_thread_cwd(request, session_id)
+            if stored_cwd is None:
+                return HttpResponseBadRequest("session is archived or unknown")
+            cwd = stored_cwd
+        SessionMetadata.objects.update_or_create(
+            thread_id=session_id,
+            defaults={
+                "cwd": cwd,
+                "project": project,
+                "project_cleared": project is None,
+            },
+        )
     return redirect("session", session_id=session_id)
 
 @require_http_methods(["POST"])

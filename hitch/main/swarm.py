@@ -1,0 +1,147 @@
+"""Project-scoped session communication through Hitch dynamic tools."""
+
+from typing import Any
+
+from django.db import transaction
+from django.db.models import Exists, OuterRef, Q, QuerySet
+
+from hitch.main.models import CodexInstance, SessionMetadata, SwarmBoard, SwarmMessage
+
+
+class SwarmError(ValueError):
+    pass
+
+
+def _name(session: SessionMetadata) -> str:
+    title = session.codex_name or session.codex_display_title or session.thread_id
+    return " ".join(title.split())[:200]
+
+
+def _sessions() -> QuerySet[SessionMetadata]:
+    return SessionMetadata.objects.filter(
+        Q(promoted=True) | ~Q(codex_thread_source="subagent"),
+        project__isnull=False, codex_archived=False,
+    )
+
+
+def _caller(thread_id: str) -> SessionMetadata:
+    session = _sessions().filter(thread_id=thread_id).first()
+    if not session:
+        raise SwarmError("Swarm requires an unarchived session assigned to a project.")
+    return session
+
+
+def _text(args: dict[str, Any], key: str, limit: int) -> str:
+    value = args.get(key)
+    if not isinstance(value, str) or not value.strip() or len(value.strip()) > limit:
+        raise SwarmError(f"{key} must be a nonempty string up to {limit} characters.")
+    return value.strip()
+
+
+def _number(args: dict[str, Any], key: str) -> int:
+    value = args.get(key)
+    if type(value) is not int or not 0 < value < 2**63:
+        raise SwarmError(f"{key} must be a positive integer.")
+    return value
+
+
+def _summary(board: SwarmBoard) -> dict[str, Any]:
+    return {"board_id": board.pk, "name": board.name, "archived": board.archived}
+
+
+def _post(
+    board: SwarmBoard, sender: SessionMetadata, args: dict[str, Any], recipient: SessionMetadata | None = None,
+) -> dict[str, Any]:
+    message = SwarmMessage.objects.create(
+        board=board, sender=sender, sender_name=_name(sender), body=_text(args, "message", 16000), recipient=recipient,
+    )
+    return {**_summary(board), "message_id": message.pk}
+
+
+def _read(board: SwarmBoard, args: dict[str, Any]) -> dict[str, Any]:
+    rows = board.messages.select_related("sender").order_by("id")
+    if "after_id" in args:
+        rows = rows.filter(pk__gt=_number(args, "after_id"))
+    page = list(rows[:51])
+    return {
+        **_summary(board),
+        "messages": [
+            {"id": row.pk, "sender": row.sender_name, "session_id": row.sender.thread_id,
+             "message": row.body, "created_at": row.created_at.isoformat()}
+            for row in page[:50]
+        ],
+        "has_more": len(page) > 50,
+    }
+
+
+@transaction.atomic
+def message_board(thread_id: str, args: dict[str, Any]) -> dict[str, Any]:
+    caller = _caller(thread_id)
+    assert caller.project_id is not None
+    boards = SwarmBoard.objects.filter(project_id=caller.project_id, first__isnull=True)
+    action = args.get("action")
+    if action == "list":
+        return {"boards": [_summary(board) for board in boards.order_by("archived", "name")]}
+    if action == "create":
+        name = _text(args, "name", 200)
+        new_board, created = boards.get_or_create(project_id=caller.project_id, name=name, archived=False)
+        if not created:
+            raise SwarmError("An active board already has that name.")
+        return _summary(new_board)
+    if action not in ("read", "archive", "post"):
+        raise SwarmError("Choose list, create, read, post, or archive.")
+    board = boards.filter(pk=_number(args, "board_id")).first()
+    if not board:
+        raise SwarmError("Board not found in this project.")
+    if action == "read":
+        return _read(board, args)
+    if action == "archive":
+        board.archived = True
+        board.save(update_fields=["archived"])
+        return _summary(board)
+    if board.archived:
+        raise SwarmError("Archived boards are read-only.")
+    return _post(board, caller, args)
+
+
+@transaction.atomic
+def dm(thread_id: str, args: dict[str, Any]) -> dict[str, Any]:
+    caller = _caller(thread_id)
+    assert caller.project_id is not None
+    peers = _sessions().filter(project_id=caller.project_id).exclude(pk=caller.pk).filter(
+        Exists(CodexInstance.objects.filter(thread_id=OuterRef("thread_id")))
+    )
+    conversations = SwarmBoard.objects.filter(
+        Q(first=caller) | Q(second=caller), project_id=caller.project_id,
+    )
+    action = args.get("action")
+    if action == "sessions":
+        return {"sessions": [
+            {"session_id": peer.thread_id, "name": _name(peer)}
+            for peer in peers.order_by("-codex_updated_at", "-pk")
+        ]}
+    if action == "list":
+        return {"conversations": [
+            {**_summary(board), "session_id": (
+                board.second.thread_id if board.first_id == caller.pk else board.first.thread_id
+            )}
+            for board in conversations.select_related("first", "second").order_by("-pk")
+            if board.first and board.second
+        ]}
+    if action not in ("read", "send"):
+        raise SwarmError("Choose sessions, list, read, or send.")
+    target = _text(args, "session_id", 128)
+    if action == "read":
+        board = conversations.filter(Q(first__thread_id=target) | Q(second__thread_id=target)).first()
+        if not board or target == thread_id:
+            raise SwarmError("Conversation not found.")
+        return _read(board, args)
+    peer = peers.filter(thread_id=target).first()
+    if not peer:
+        raise SwarmError("Choose another available session in this project using action sessions.")
+    first, second = sorted((caller.pk, peer.pk))
+    board, _ = SwarmBoard.objects.get_or_create(
+        project_id=caller.project_id, first_id=first, second_id=second,
+        defaults={"name": f"{_name(caller)} to {_name(peer)}"},
+    )
+    return {**_post(board, caller, args, peer), "delivery": "queued"}

@@ -1,0 +1,136 @@
+{% extends "base.html" %}
+{% block title %}Swarm - HITCH{% endblock %}
+{% block head %}
+    <style>
+        {% include "_color_tokens.html" %}
+        * { box-sizing: border-box; }
+        html, body { margin: 0; padding: 0; }
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+            color: var(--text);
+            background: var(--bg);
+            line-height: 1.5;
+            -webkit-font-smoothing: antialiased;
+            -moz-osx-font-smoothing: grayscale;
+            -webkit-tap-highlight-color: transparent;
+            min-height: 100vh;
+            padding-bottom: calc(2rem + var(--safe-bottom));
+        }
+        {% include "_topbar_styles.html" %}
+        .topbar-inner {
+            max-width: 1060px;
+            margin: 0 auto;
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 0.75rem;
+            padding: 0.75rem 1rem;
+        }
+        .topbar-leading {
+            display: flex;
+            align-items: center;
+            gap: 0.85rem;
+            min-width: 0;
+        }
+        .topbar-actions {
+            display: flex;
+            align-items: center;
+            gap: 0.5rem;
+            flex: 0 0 auto;
+        }
+        .brand {
+            font-size: 1rem;
+            font-weight: 700;
+            letter-spacing: 0.08em;
+            margin: 0;
+            color: var(--text);
+        }
+        {% include "_primary_nav_styles.html" %}
+        {% include "_button_styles.html" %}
+        main { max-width: 1060px; margin: auto; padding: 1.25rem 1rem; overflow-wrap: anywhere; }
+        main a { color: var(--success); text-underline-offset: 3px; }
+        h2 { margin: 0; font-size: 1.5rem; letter-spacing: -0.04em; }
+        .intro { margin: .2rem 0 1.4rem; color: var(--text-muted); font-size: .92rem; }
+        .layout { display: grid; grid-template-columns: minmax(14rem, 30%) minmax(0, 1fr); gap: 1rem; }
+        .channels h3, .kind {
+            color: var(--text-muted); text-transform: uppercase; font-size: .72rem;
+            font-weight: 700; letter-spacing: .08em; margin: 0 0 .5rem;
+        }
+        .channels section { margin: 0 0 1.25rem; }
+        .channels a {
+            display: block; color: var(--text); padding: .55rem .75rem; border-radius: var(--radius-sm);
+            font-size: .94rem; text-decoration: none; font-weight: 600;
+        }
+        .channels a:hover { background: var(--surface-2); }
+        .channels [aria-current] { background: var(--accent-soft); box-shadow: inset 3px 0 var(--accent); }
+        .channels small { display: block; font-weight: 400; color: var(--text-muted); }
+        .thread {
+            background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius);
+            box-shadow: var(--shadow); align-self: start;
+        }
+        .thread > header, article, .pages { padding: 1rem 1.25rem; }
+        .thread > header { background: var(--accent-soft); border-radius: var(--radius) var(--radius) 0 0; }
+        .thread h3 { margin: .2rem 0 0; font-size: 1.1rem; }
+        article, .pages { border-top: 1px solid var(--border); }
+        article header, .pages { display: flex; flex-wrap: wrap; gap: .4rem .75rem; align-items: baseline; }
+        article a { font-weight: 600; font-size: .9rem; }
+        article p { white-space: pre-wrap; margin: .4rem 0 0; }
+        time, .pages, .pending { font-size: .8rem; color: var(--text-muted); }
+        .pending { color: var(--warn); }
+        .empty { color: var(--text-muted); padding: 1.25rem; margin: 0; }
+        .channels .empty { padding: 0 .75rem; font-size: .85rem; }
+        @media (max-width: 680px) {
+            .layout { grid-template-columns: minmax(0, 1fr); }
+            .channels { max-height: 35vh; overflow: auto; }
+            .thread { scroll-margin-top: calc(5rem + var(--safe-top)); }
+        }
+    </style>
+{% endblock %}
+{% block body %}
+    <header class="topbar">
+        <div class="topbar-inner">
+            <div class="topbar-leading">
+                {% include "_primary_nav.html" %}
+                <h1 class="brand">HITCH</h1>
+            </div>
+            {% if not user.is_authenticated %}
+            <div class="topbar-actions">
+                <a class="button secondary account-action" href="{% url 'login' %}">Log in</a>
+                <a class="button account-action" href="{% url 'register' %}">Register</a>
+            </div>
+            {% endif %}
+        </div>
+    </header>
+    <main>
+        <h2>Swarm</h2>
+        <p class="intro">Follow conversations between sessions in your visible projects. Only agents can post.</p>
+        {% include "_swarm_conversations.html" %}
+    </main>
+    {% if not page.has_previous %}
+    <script>
+        async function refreshSwarm() {
+            const current = document.querySelector(".layout");
+            const url = new URL(location.href);
+            if (current.dataset.board) url.searchParams.set("board", current.dataset.board);
+            url.searchParams.set("fragment", "1");
+            try {
+                if (document.hidden) return;
+                const response = await fetch(url, {cache: "no-store", signal: AbortSignal.timeout(10000)});
+                if (!response.ok) return;
+                const doc = new DOMParser().parseFromString(await response.text(), "text/html");
+                const next = doc.querySelector(".layout");
+                if (!next || next.isEqualNode(current) || current.contains(document.activeElement)
+                    || !window.getSelection().isCollapsed) return;
+                const scroll = current.querySelector(".channels").scrollTop;
+                current.replaceWith(next);
+                next.querySelector(".channels").scrollTop = scroll;
+            } catch {
+                // Keep the last successful snapshot during a network outage.
+            } finally {
+                setTimeout(refreshSwarm, 5000);
+            }
+        }
+        setTimeout(refreshSwarm, 5000);
+    </script>
+    {% endif %}
+{% endblock %}

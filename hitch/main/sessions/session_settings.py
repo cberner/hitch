@@ -19,7 +19,6 @@ from hitch.main import repos as repos_module
 from hitch.main import worktrees as worktrees_module
 from hitch.main.models import (
     Project,
-    ProposedSession,
     SessionMetadata,
     UserSettings,
 )
@@ -53,7 +52,6 @@ def _new_session_form_context(
     projects: list[Project],
     *,
     initial_prompt: str = "",
-    proposed_session: ProposedSession | None = None,
     prefill_bare_repo_cwd: str = "",
     repos: list[str] | None = None,
 ) -> dict[str, Any]:
@@ -70,16 +68,11 @@ def _new_session_form_context(
     new_session_projects = [
         project for project in projects if project.repo_path in repo_set
     ]
-    selected_project = (
-        _project_for_proposed_session(proposed_session)
-        if proposed_session is not None
-        else current_project
-    )
     current_new_session_project = (
         None
         if prefill_bare_repo_cwd
         else _new_session_project_for_dialog(
-            selected_project, saved_repo, new_session_projects
+            current_project, saved_repo, new_session_projects
         )
     )
     current_new_session_auto_pr = _effective_auto_pr_enabled(
@@ -90,13 +83,8 @@ def _new_session_form_context(
         "repos": repos,
         "new_session_projects": new_session_projects,
         "new_session_url": reverse("new_session"),
-        "new_session_cancel_url": (
-            reverse("inbox") if proposed_session is not None else reverse("index")
-        ),
+        "new_session_cancel_url": reverse("index"),
         "initial_new_session_prompt": initial_prompt,
-        "initial_proposed_session_id": (
-            proposed_session.pk if proposed_session is not None else ""
-        ),
         "current_repo": _selected_repo_for_dialog(
             saved_repo, repos, current_new_session_project
         ),
@@ -525,27 +513,6 @@ def _validate_model_and_effort_against_models(
                     f"model {effective.id!r}"
                 )
     return None
-
-
-def _project_for_proposed_session(
-    proposed_session: ProposedSession | None,
-) -> Project | None:
-    if proposed_session is None:
-        return None
-    if proposed_session.project is not None:
-        return proposed_session.project
-    return None
-
-
-def _target_cwd_for_proposed_session(
-    proposed_session: ProposedSession | None,
-) -> str:
-    project = _project_for_proposed_session(proposed_session)
-    if project is not None:
-        return project.repo_path
-    if proposed_session is None or proposed_session.source_session is None:
-        return ""
-    return proposed_session.source_session.cwd.strip()
 
 
 def _allowed_session_cwds() -> set[str]:

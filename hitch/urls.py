@@ -10,7 +10,6 @@ from hitch.main.views import (
     assets,
     messages,
     new_session,
-    proposals,
     session_actions,
     session_detail,
     session_list,
@@ -27,12 +26,7 @@ urlpatterns = [
     path("nuke-codex/", account.nuke_codex, name="nuke_codex"),
     path("usage/", session_list.usage, name="usage"),
     path("usage/refresh/", session_list.usage_refresh, name="usage_refresh"),
-    path("inbox/", session_list.inbox, name="inbox"),
-    path(
-        "inbox/proposed-sessions/<int:proposed_session_id>/outcome/",
-        proposals.update_proposed_session_outcome,
-        name="update_proposed_session_outcome",
-    ),
+    path("swarm/", session_list.swarm, name="swarm"),
     path("settings/", settings_views.update_settings, name="update_settings"),
     path(
         "settings/archived-sessions/",

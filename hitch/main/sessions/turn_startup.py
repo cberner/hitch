@@ -58,9 +58,20 @@ def claim(thread_id: str, *, blocking: bool = True) -> Iterator[TurnStartup | No
     Callers prepare the turn and perform acceptance/rollback bookkeeping inside
     the claim. Steering is a separate operation and must happen before claiming.
     """
+    with claim_or_active(thread_id, blocking=blocking) as target:
+        yield target if isinstance(target, TurnStartup) else None
+
+
+@contextmanager
+def claim_or_active(thread_id: str, *, blocking: bool) -> Iterator[TurnStartup | CodexInstance | None]:
+    """Hold the session lease through either delivery to a live turn or a new startup."""
     with lifecycle.hold(thread_id, blocking=blocking) as acquired:
-        if not acquired or codex_pool.latest_active_for_thread(thread_id) is not None:
+        if not acquired:
             yield None
+            return
+        active = codex_pool.latest_active_for_thread(thread_id)
+        if active is not None:
+            yield active
             return
         startup = TurnStartup(thread_id)
         startup._available = True

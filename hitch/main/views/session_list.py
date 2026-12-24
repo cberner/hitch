@@ -1,9 +1,11 @@
-"""Session list pages: index, inbox, and usage."""
+"""Session list pages: index, swarm, and usage."""
 from dataclasses import dataclass
 from typing import Any, NamedTuple
 
-from django.db.models import Q
+from django.core.paginator import Paginator
+from django.db.models import Count, Max, Q
 from django.http import (
+    Http404,
     HttpRequest,
     HttpResponse,
     JsonResponse,
@@ -16,17 +18,12 @@ from openai_codex import CodexError
 
 from hitch.main.models import (
     Project,
-    ProposedSession,
-)
-from hitch.main.proposals.proposal_display import (
-    _attach_proposed_session_display_state,
+    SwarmBoard,
 )
 from hitch.main.runtime import app_server_pool, reconciliation
 from hitch.main.sessions import session_index
 from hitch.main.sessions.project_visibility import (
     _filter_session_metadata_by_project_visibility,
-    _project_visibility_label,
-    _project_visibility_shows_project_names,
     _session_list_title,
     _session_project_visibility_context,
 )
@@ -48,6 +45,7 @@ from hitch.main.sessions.session_settings import (
     _cached_models_and_settings,
     _selected_project_for_settings,
     _session_project_visibility_for_settings,
+    _stored_settings,
 )
 from hitch.main.sessions.session_stage_refresh import (
     _attach_session_stage_context,
@@ -218,11 +216,7 @@ def _session_list_page_from_index(
         rows = rows.filter(project=query.current_project)
     if not show_archived:
         rows = rows.filter(codex_archived=False)
-    # Accepted proposals are user sessions even if their source was a subagent.
-    accepted = ProposedSession.objects.filter(
-        outcome_status=ProposedSession.OUTCOME_ACCEPTED,
-    ).values("accepted_session_id")
-    rows = rows.filter(~Q(codex_thread_source="subagent") | Q(pk__in=accepted))
+    rows = rows.filter(~Q(codex_thread_source="subagent") | Q(promoted=True))
     sessions = _sorted_visible_index_rows(rows)
     index_cursor = _index_cursor_sort_key(request.GET.get("cursor", ""))
     if index_cursor is not None:
@@ -430,45 +424,32 @@ def usage_refresh(request: HttpRequest) -> HttpResponse:
     return common._prevent_stale_cache(response)
 
 @require_http_methods(["GET"])
-def inbox(request: HttpRequest) -> HttpResponse:
-    reconciliation.reconcile_dead_if_due()
-    models_data, resolved_settings = _cached_models_and_settings(request)
-    current_settings = resolved_settings.values
-    cookie_updates = resolved_settings.cookie_updates
-    projects = list(Project.objects.all())
-    current_project = _selected_project_for_settings(current_settings, projects)
-    inbox_project_visibility = _session_project_visibility_for_settings(
-        current_settings, projects
-    )
-    proposed_sessions = list(
-        common._proposed_session_inbox_queryset(inbox_project_visibility)
-        .select_related(
-            "project",
-            "source_session",
-        )
-        .order_by("created_at", "id")
-    )
-    _attach_proposed_session_display_state(proposed_sessions)
-    settings_context = common._settings_context(current_settings, models_data)
-    response = render(
-        request,
-        "inbox.html",
-        {
-            "login_url": reverse("login"),
-            "register_url": reverse("register"),
-            "current_project": current_project,
-            "inbox_project_label": _project_visibility_label(
-                inbox_project_visibility, projects
-            ),
-            "proposed_sessions": proposed_sessions,
-            "show_inbox_project_names": _project_visibility_shows_project_names(
-                inbox_project_visibility
-            ),
-            "proposed_session_rejected_status": ProposedSession.OUTCOME_REJECTED,
-            "proposed_session_dismissed_status": ProposedSession.OUTCOME_DISMISSED,
-            **_session_project_visibility_context(inbox_project_visibility, projects),
-            **settings_context,
-        },
-    )
-    _apply_cookie_updates(response, cookie_updates)
-    return response
+def swarm(request: HttpRequest) -> HttpResponse:
+    settings = _stored_settings(request)
+    visibility = _session_project_visibility_for_settings(settings, list(Project.objects.all()))
+    boards = SwarmBoard.objects.select_related("project").annotate(
+        latest=Max("messages__created_at"), total=Count("messages"),
+    ).order_by("-latest", "-pk")
+    if visibility.project_ids is not None:
+        boards = boards.filter(project_id__in=visibility.project_ids)
+    channels = list(boards)
+    selected = next((row for row in channels if str(row.pk) == request.GET.get("board")), None)
+    if "board" in request.GET and selected is None:
+        raise Http404
+    if selected is None and channels:
+        selected = next((row for row in channels if not row.archived), channels[0])
+    page = None
+    if selected:
+        messages = selected.messages.select_related("sender").order_by("-pk")
+        page = Paginator(messages, 50).get_page(request.GET.get("page"))
+    template = "_swarm_conversations.html" if request.GET.get("fragment") == "1" else "swarm.html"
+    return common._prevent_stale_cache(render(request, template, {
+        "settings_url": reverse("update_settings"),
+        "groups": [
+            ("Message boards", [row for row in channels if not row.first_id and not row.archived]),
+            ("Direct messages", [row for row in channels if row.first_id]),
+            ("Archived boards", [row for row in channels if row.archived]),
+        ],
+        "selected": selected,
+        "page": page,
+    }))

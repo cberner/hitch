@@ -1,6 +1,6 @@
 """Project-visibility filtering and display-context helpers for session lists.
 
-Pure helpers that filter session/proposed-session querysets by the viewer's
+Pure helpers that filter session querysets by the viewer's
 project visibility and build the visibility display context (labels, titles).
 """
 
@@ -11,7 +11,7 @@ from typing import Any
 from django.db.models import Q, QuerySet
 from django.urls import reverse
 
-from hitch.main.models import Project, ProposedSession, SessionMetadata
+from hitch.main.models import Project, SessionMetadata
 from hitch.main.sessions.settings_cookies import (
     SessionProjectVisibility,
     SettingsValues,
@@ -37,19 +37,6 @@ def _settings_with_visible_selected_project(
 def _filter_session_metadata_by_project_visibility(
     rows: QuerySet[SessionMetadata], visibility: SessionProjectVisibility
 ) -> QuerySet[SessionMetadata]:
-    if visibility.project_ids is None:
-        if visibility.include_no_project:
-            return rows
-        return rows.exclude(project__isnull=True)
-    project_filter = Q(project_id__in=visibility.project_ids)
-    if visibility.include_no_project:
-        project_filter |= Q(project__isnull=True)
-    return rows.filter(project_filter)
-
-
-def _filter_proposed_sessions_by_project_visibility(
-    rows: QuerySet[ProposedSession], visibility: SessionProjectVisibility
-) -> QuerySet[ProposedSession]:
     if visibility.project_ids is None:
         if visibility.include_no_project:
             return rows

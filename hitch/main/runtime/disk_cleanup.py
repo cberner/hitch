@@ -188,7 +188,7 @@ def _cleanup_candidates(*, now: datetime) -> list[_CleanupCandidate]:
         aliases_by_path.setdefault(normalized_path, set()).add(metadata.cwd)
         if context.protects(metadata):
             continue
-        reason = context.retention.removal_reason(metadata, now=now)
+        reason = checkout_protection.removal_reason(metadata, now=now)
         if reason is not None:
             candidates.append(_metadata_cleanup_candidate(metadata, cwd=normalized_path, reason=reason))
     candidates.extend(
@@ -216,7 +216,7 @@ def _session_metadata_rows() -> list[SessionMetadata]:
             "codex_archived_at",
             "codex_updated_at",
             "derived_stage",
-            "codex_thread_source",
+            "promoted", "codex_thread_source",
         )
         .order_by("codex_updated_at", "pk")
     )
