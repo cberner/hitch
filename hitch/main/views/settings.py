@@ -1,6 +1,7 @@
 """Settings and project management endpoints."""
 import logging
 import math
+import re
 from collections.abc import Iterable
 from typing import Any
 
@@ -23,7 +24,7 @@ from hitch.main.models import (
     SessionMetadata,
 )
 from hitch.main.repos import same_repo_or_worktree
-from hitch.main.runtime import app_server_pool
+from hitch.main.runtime import app_server_pool, systemd_isolation
 from hitch.main.sessions.hitch_instructions import DEFAULT_HITCH_EXTRA_INSTRUCTIONS
 from hitch.main.sessions.project_visibility import (
     _metadata_by_thread_id as _metadata_by_thread_id,
@@ -64,6 +65,9 @@ logger = logging.getLogger(__name__)
 
 _VALID_PROJECT_AUTO_PR_MODES = {value for value, _label in Project.AUTO_PR_CHOICES}
 
+_WORKER_MEMORY_PATTERN = r"(?:[1-9][0-9]?|100)%|[1-9][0-9]{0,6}[MmGgTt]"
+
+
 def _fresh_models_data(*, enable_memories: bool) -> list[Any]:
     return caches._fetch_models_data(
         enable_memories=enable_memories, codex_cls=common.Codex
@@ -94,16 +98,6 @@ def _parse_disk_usage_max_percent(raw: str) -> tuple[float | None, str | None]:
     if not math.isclose(percent * 10, rounded_tenths, abs_tol=1e-9):
         return None, "invalid disk usage limit"
     return rounded_tenths / 10, None
-
-def _save_disk_usage_max_percent(value: float) -> None:
-    settings, created = GlobalSettings.objects.get_or_create(
-        pk=GlobalSettings.SINGLETON_PK,
-        defaults={"disk_usage_max_percent": value},
-    )
-    if created or settings.disk_usage_max_percent == value:
-        return
-    settings.disk_usage_max_percent = value
-    settings.save(update_fields=["disk_usage_max_percent", "updated_at"])
 
 def _associate_existing_sessions_with_project(project: Project, request: HttpRequest) -> None:
     settings = _stored_settings(request)
@@ -181,6 +175,9 @@ def update_settings(request: HttpRequest) -> HttpResponse:
             {
                 "settings_next_url": next_url,
                 "settings_cancel_url": next_url,
+                "current_worker_memory_max": systemd_isolation.saved_worker_memory_max(),
+                "default_worker_memory_max": systemd_isolation.default_worker_memory_max() or "Unlimited",
+                "worker_memory_pattern": _WORKER_MEMORY_PATTERN,
                 **common._settings_context(
                     rendered_settings,
                     models_data,
@@ -255,7 +252,14 @@ def update_settings(request: HttpRequest) -> HttpResponse:
     auto_pr = "true" if auto_pr == "true" else "false"
     if web_search_mode and web_search_mode not in _VALID_WEB_SEARCH_MODES:
         return HttpResponseBadRequest("invalid web search setting")
-    disk_usage_max_percent: float | None = None
+    global_updates: dict[str, str | float] = {}
+    worker_memory_max = request.POST.get("worker_memory_max")
+    if worker_memory_max is not None:
+        worker_memory_max = worker_memory_max.strip().upper()
+        if worker_memory_max and not re.fullmatch(_WORKER_MEMORY_PATTERN, worker_memory_max):
+            return HttpResponseBadRequest("invalid worker memory limit")
+        if worker_memory_max != request.POST.get("initial_worker_memory_max"):
+            global_updates["worker_memory_max"] = worker_memory_max
     if posted_disk_usage_max_percent is not None:
         disk_usage_max_percent, disk_usage_error = _parse_disk_usage_max_percent(
             posted_disk_usage_max_percent
@@ -270,6 +274,8 @@ def update_settings(request: HttpRequest) -> HttpResponse:
                 return HttpResponseBadRequest(initial_disk_usage_error)
             if disk_usage_max_percent == initial_disk_usage_max_percent:
                 disk_usage_max_percent = None
+        if disk_usage_max_percent is not None:
+            global_updates["disk_usage_max_percent"] = disk_usage_max_percent
     if show_archived is not None and show_archived not in {"", "true"}:
         return HttpResponseBadRequest("invalid archived sessions visibility")
     if enable_memories not in {"", "true"}:
@@ -344,8 +350,10 @@ def update_settings(request: HttpRequest) -> HttpResponse:
     values = _settings_with_visible_selected_project(
         values, selected_project, cookie_required=user is None
     )
-    if disk_usage_max_percent is not None:
-        _save_disk_usage_max_percent(disk_usage_max_percent)
+    if global_updates:
+        GlobalSettings.objects.update_or_create(
+            pk=GlobalSettings.SINGLETON_PK, defaults=global_updates
+        )
     if user is not None:
         _save_user_settings(user, values)
     _apply_live_global_approval_mode(values.approval_mode)
