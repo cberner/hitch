@@ -8,10 +8,27 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from django.conf import settings
+from django.core.exceptions import ImproperlyConfigured
 
 from hitch.main.runtime.file_locks import lock_fd
 
 _worktree_locks = threading.local()
+
+
+def ensure_worktree_host() -> None:
+    """Bind this machine's managed worktrees to one stable host ID."""
+    root = Path(settings.HITCH_WORKTREES_DIR).expanduser()
+    marker = root / ".hitch-host-id"
+    root.mkdir(parents=True, exist_ok=True)
+    try:
+        with marker.open("x", encoding="utf-8") as file:
+            file.write(settings.HITCH_HOST_ID + "\n")
+    except FileExistsError:
+        owner = marker.read_text(encoding="utf-8").strip()
+        if owner != settings.HITCH_HOST_ID:
+            raise ImproperlyConfigured(
+                f"{root} belongs to Hitch host {owner!r}. Restore HITCH_HOST_ID before continuing."
+            ) from None
 
 
 @dataclass(frozen=True)

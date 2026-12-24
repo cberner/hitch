@@ -18,7 +18,9 @@
         const url = new URL(location.href);
         url.searchParams.set("host", this.value);
         url.searchParams.delete("cwd");
-        url.searchParams.delete("project");
+        const project = document.querySelector("[data-new-session-project]")?.value;
+        if (project && /^\d+$/.test(project)) url.searchParams.set("project", project);
+        else if (project) url.searchParams.delete("project");
         location.assign(url);
     });
 </script>

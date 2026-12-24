@@ -46,6 +46,20 @@ Detached workers on the central machine use the same `HITCH_BIND` address
 for authenticated session reads on remote hosts. If you launch Gunicorn
 directly on a custom TCP address, export `HITCH_BIND` with that address.
 
+### Host identity and rollback
+
+Before the first migration or startup with this version, verify the ID on
+each machine. Keep the original ID if the machine already has sessions.
+Hitch records it in `$HITCH_HOME_DIR/worktrees/.hitch-host-id` (by default
+`~/.hitch/worktrees/.hitch-host-id`). A different ID blocks migration, startup
+and worktree cleanup. Restore the configured ID if the check fails.
+
+For a full rollback, stop all daemons and workers, disable automatic updates,
+and restore the pre-upgrade database and matching code. Reversing migration
+0091 keeps only the central host's checkout for each project. Link any
+remote-only projects to a local checkout first. Reversing the migrations
+cannot recover deleted Inbox history.
+
 ## Start a remote host
 
 On the machine called `lab`, export the shared production settings, then run
@@ -71,7 +85,10 @@ port, database file, database credentials or network filesystem.
    and running turns, preferring the server on a tie. A preselected project
    narrows placement to its linked checkouts. The **Execution host** dropdown
    overrides the choice and reloads the machine's repositories and models.
-   The form submits to the displayed host even if loads change.
+   The form submits to the displayed host even if loads change. If all
+   linked hosts are offline, choose another project or wait for a host to
+   return. Switching to a host without the selected checkout requires a
+   new project or bare repository selection.
 3. Open any session from the combined list. Its original daemon handles
    worktrees, streaming, follow-ups, recovery and cleanup. Profile and Usage
    offer a host selector for local operations and account information.
@@ -89,7 +106,8 @@ Set the proxy read timeout above five seconds. Daemons renew idle polls
 immediately and post response headers, cookies and stream chunks separately.
 On the standard 64-thread server, up to 32 polls can wait within a shared
 limit of 48 waiting polls and active streams. At capacity, daemons fall back
-to short polling with at least 250 ms between idle poll starts.
+to short polling with at least 250 ms between idle poll starts. Remote images
+share this budget and return HTTP 503 when full. Retry after a slot opens.
 
 After ten seconds without a poll the server excludes that
 daemon. An unavailable owner returns HTTP 503. The server never replays a

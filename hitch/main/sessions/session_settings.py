@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from django.conf import settings as django_settings
 from django.http import HttpRequest
 from django.urls import reverse
 from openai_codex.generated.v2_all import ReasoningEffort
@@ -68,9 +69,12 @@ def _new_session_form_context(
     new_session_projects = [
         project for project in projects if project.repo_path in repo_set
     ]
+    unavailable_project = (
+        current_project if django_settings.HITCH_HOSTS and current_project not in new_session_projects else None
+    )
     current_new_session_project = (
         None
-        if prefill_bare_repo_cwd
+        if prefill_bare_repo_cwd or unavailable_project
         else _new_session_project_for_dialog(
             current_project, saved_repo, new_session_projects
         )
@@ -82,6 +86,7 @@ def _new_session_form_context(
     return {
         "repos": repos,
         "new_session_projects": new_session_projects,
+        "unavailable_project": unavailable_project,
         "new_session_url": reverse("new_session"),
         "new_session_cancel_url": reverse("index"),
         "initial_new_session_prompt": initial_prompt,

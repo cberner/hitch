@@ -10,6 +10,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
+from django.core.exceptions import ImproperlyConfigured
 from django.db import connection
 from django.test import TestCase, override_settings
 from django.test.utils import CaptureQueriesContext
@@ -27,6 +28,20 @@ from hitch.main.sessions import checkout_protection
 
 
 class DiskCleanupTests(TestCase):
+    def test_host_change_cannot_turn_existing_worktrees_into_orphans(self) -> None:
+        with (
+            tempfile.TemporaryDirectory() as raw,
+            override_settings(HITCH_HOST_ID="original", HITCH_WORKTREES_DIR=Path(raw)),
+        ):
+            cwd = Path(raw) / "repo" / "20200101000000-12345678"
+            cwd.mkdir(parents=True)
+            (cwd / ".git").touch()
+            self._session(thread_id="keep", cwd=str(cwd))
+            checkouts.ensure_worktree_host()
+            with override_settings(HITCH_HOST_ID="renamed"), self.assertRaisesRegex(ImproperlyConfigured, "original"):
+                disk_cleanup._cleanup_candidates(now=timezone.now())
+            self.assertEqual(disk_cleanup._cleanup_candidates(now=timezone.now()), [])
+
     def test_rechecks_protections_after_worktree_size_scan(self) -> None:
         for protection in (
             "unarchived", "worker", "watch", "terminal", "alias", "watch_alias",

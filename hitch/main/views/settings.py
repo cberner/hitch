@@ -3,10 +3,11 @@ import logging
 import math
 import re
 from collections.abc import Iterable
+from itertools import batched
 from typing import Any
 
 from django.conf import settings as django_settings
-from django.db import IntegrityError
+from django.db import IntegrityError, transaction
 from django.http import (
     HttpRequest,
     HttpResponse,
@@ -14,6 +15,7 @@ from django.http import (
 )
 from django.shortcuts import redirect, render
 from django.urls import reverse
+from django.utils import timezone
 from django.views.decorators.http import require_http_methods
 from openai_codex import CodexError
 
@@ -116,22 +118,39 @@ def _associate_existing_sessions_with_project(project: Project, request: HttpReq
     except CodexError:
         common.logger.warning("failed to list sessions while creating project")
         return
-    seen: set[str] = set()
+    checkout = project.local_checkout
+    if checkout is None:
+        return
+    matches: dict[str, str] = {}
     for thread in threads:
         thread_id = getattr(thread, "id", None)
-        if not isinstance(thread_id, str) or not thread_id or thread_id in seen:
+        if not isinstance(thread_id, str) or not thread_id or thread_id in matches:
             continue
-        seen.add(thread_id)
         cwd = common._thread_cwd(thread)
-        if not cwd or not same_repo_or_worktree(cwd, project.repo_path, project.git_common_dir):
+        if not cwd or not same_repo_or_worktree(cwd, checkout.repo_path, checkout.git_common_dir):
             continue
-        metadata = SessionMetadata.objects.filter(thread_id=thread_id).first()
-        if metadata is not None and metadata.project_cleared:
-            continue
-        SessionMetadata.objects.update_or_create(
-            thread_id=thread_id,
-            defaults={"cwd": cwd, "project": project, "project_cleared": False},
-        )
+        matches[thread_id] = cwd
+
+    # Keep the shared SQLite writer free during discovery and between batches.
+    for batch in batched(matches, 100, strict=False):
+        with transaction.atomic():
+            existing = SessionMetadata.all_hosts.only(
+                "thread_id", "host_id", "project_cleared",
+            ).in_bulk(batch, field_name="thread_id")
+            new_rows = []
+            updates = []
+            for thread_id in batch:
+                row = existing.get(thread_id)
+                if row is None:
+                    new_rows.append(SessionMetadata(thread_id=thread_id, cwd=matches[thread_id], project=project))
+                elif row.host_id == checkout.host_id and not row.project_cleared:
+                    row.cwd = matches[thread_id]
+                    row.project = project
+                    row.updated_at = timezone.now()
+                    updates.append(row)
+            SessionMetadata.objects.bulk_create(new_rows)
+            SessionMetadata.objects.bulk_update(updates, ["cwd", "project", "updated_at"])
+
 
 def _matching_project_exists(
     repo_path: str,

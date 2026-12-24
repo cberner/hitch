@@ -13,10 +13,11 @@ from typing import Any
 from django.conf import settings
 from django.db.models import Count
 from django.http import HttpRequest, HttpResponse, HttpResponseBase, StreamingHttpResponse
-from django.urls import Resolver404, resolve
+from django.urls import Resolver404, resolve, reverse
+from django.utils.html import format_html
 from django.views.decorators.csrf import csrf_exempt
 
-from hitch.main.models import CodexInstance, ProjectCheckout, SessionMetadata, current_host
+from hitch.main.models import CodexInstance, ProjectCheckout, SessionMetadata, UserSettings, current_host
 from hitch.main.runtime import daemon_client, session_tool, streaming
 from hitch.main.runtime.daemon_state import state_request
 from hitch.main.runtime.input_images import _INPUT_IMAGE_MAX_REQUEST_BYTES
@@ -43,16 +44,19 @@ def online(host: str) -> bool:
 
 def _placement(request: HttpRequest) -> str:
     hosts = [host for host in settings.HITCH_HOSTS if online(host)]
-    project = request.GET.get("project")
-    if project is None and "cwd" not in request.GET:
-        project = _read_cookie(request, _SELECTED_PROJECT_COOKIE)
-    project_id = _valid_selected_project_id(project)
+    project_id = _valid_selected_project_id(request.GET.get("project"))
+    if "project" not in request.GET and "cwd" not in request.GET:
+        if request.user.is_authenticated:
+            project_id = UserSettings.objects.filter(user=request.user).values_list(
+                "selected_project_id", flat=True,
+            ).first()
+        else:
+            project_id = _valid_selected_project_id(_read_cookie(request, _SELECTED_PROJECT_COOKIE))
     if project_id:
         linked = set(ProjectCheckout.objects.filter(project_id=project_id).values_list("host_id", flat=True))
-        eligible = [host for host in hosts if host in linked]
-        if not eligible and "project" in request.GET:
+        hosts = [host for host in hosts if host in linked]
+        if not hosts:
             return ""
-        hosts = eligible or hosts
     loads = dict(CodexInstance.all_hosts.filter(
         status__in=CodexInstance.ACTIVE_STATUSES,
     ).values_list("host_id").annotate(total=Count("pk")))
@@ -84,10 +88,14 @@ class Job:
     payload: bytes
     key: str = field(default_factory=secrets.token_urlsafe)
     replies: Queue[tuple[dict[str, Any], bytes]] = field(default_factory=lambda: Queue(maxsize=8))
+    file_slot: bool = False
 
     def close(self) -> None:
         with _lock:
             _jobs.pop(self.key, None)
+            if self.file_slot:
+                self.file_slot = False
+                streaming.LONG_REQUEST_SLOTS.release()
 
     def receive(self) -> tuple[dict[str, Any], bytes]:
         deadline = time.monotonic() + 300
@@ -217,6 +225,11 @@ class HostRouter:
         owner = _owner(request)
         if owner == current_host():
             return self.get_response(request)
+        if not owner and request.method == "GET" and request.path_info == reverse("new_session"):
+            return HttpResponse(format_html(
+                'No host for this project is online. <a href="{}?host={}">Choose another project</a>.',
+                reverse("new_session"), current_host(),
+            ), status=503)
         if owner not in settings.HITCH_HOSTS or not online(owner):
             return HttpResponse("Hitch host unavailable", status=503)
         if not _pending.acquire(blocking=False):
@@ -252,9 +265,17 @@ def _forward(request: HttpRequest, owner: str) -> HttpResponseBase:
         response = HttpResponse(chunk, status=info["status"])
     else:
         response = StreamingHttpResponse(job, status=info["status"])
-        response.streaming_content = streaming.capacity_limited_stream(iter(job))
     for key, value in info["headers"]:
         response[key] = value
+    if isinstance(response, StreamingHttpResponse):
+        if response["Content-Type"].partition(";")[0] == "text/event-stream":
+            response.streaming_content = streaming.capacity_limited_stream(iter(job))
+        else:
+            # A file must keep its declared length and content type. Reject it before sending headers.
+            job.file_slot = streaming.LONG_REQUEST_SLOTS.acquire(blocking=False)
+            if not job.file_slot:
+                response.close()
+                return HttpResponse("Hitch busy", status=503)
     for cookie in info["cookies"]:
         response.cookies.load(cookie)
     return response

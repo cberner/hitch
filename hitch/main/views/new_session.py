@@ -2,6 +2,7 @@
 
 from typing import Any, NamedTuple
 
+from django.conf import settings as django_settings
 from django.http import (
     Http404,
     HttpRequest,
@@ -208,11 +209,8 @@ def _prefill_project_for_new_session_page(
         project_id = int(raw_project_id)
     except ValueError as exc:
         raise Http404("project not found") from exc
-    project = next(
-        (project for project in projects if project.pk == project_id and project.repo_path in repo_set),
-        None,
-    )
-    if project is None:
+    project = next((project for project in projects if project.pk == project_id), None)
+    if project is None or (project.repo_path not in repo_set and not django_settings.HITCH_HOSTS):
         raise Http404("project not found")
     return project
 
