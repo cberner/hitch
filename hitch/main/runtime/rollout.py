@@ -115,6 +115,34 @@ def session_stage_data(rollout_path: Path) -> SessionStageData | None:
     return SessionStageData(entries=tuple(_entries_from_lines(lines)))
 
 
+def conversation_entries(path: Path) -> list[dict[str, Any]]:
+    """Keep message and plan context without retaining tool output or image blobs."""
+    lines = []
+    with path.open("rb") as source:
+        for raw in source:
+            entry = _rollout_entry_from_raw_line(raw)
+            if not entry or not isinstance(payload := entry.get("payload"), dict):
+                continue
+            kind = payload.get("type")
+            if entry.get("type") == "event_msg":
+                if kind == "item_completed":
+                    item = payload.get("item")
+                    if not isinstance(item, dict) or item.get("type") not in (
+                        "UserMessage", "AgentMessage", "Plan", "plan", "ContextCompaction",
+                    ):
+                        continue
+                    entry = _normalize_completed_message(entry)
+                elif kind not in ("user_message", "agent_message", "task_started"):
+                    continue
+            elif entry.get("type") == "response_item":
+                if kind != "message" or payload.get("role") != "assistant":
+                    continue
+            elif entry.get("type") != "turn_context":
+                continue
+            lines.append(entry)
+    return [entry for entry in _entries_from_lines(lines) if entry["kind"] in ("agent", "user", "plan")]
+
+
 def iter_entries(rollout_path: Path) -> Iterator[dict[str, Any]]:
     """Yield session-view entries directly from a codex rollout JSONL file.
 

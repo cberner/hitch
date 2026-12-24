@@ -38,6 +38,7 @@ def main():
     central = environment("a")
     remote = environment("b")
     token = secrets.token_urlsafe()
+    central["HITCH_BIND"] = ORIGIN.removeprefix("http://")
     central["HITCH_DAEMONS"] = json.dumps({"b": token})
     remote.update(HITCH_SERVER_URL=ORIGIN, HITCH_DAEMON_TOKEN=token, PYTHONPATH="/tmp/remote")
     os.environ.update(central)
@@ -123,7 +124,16 @@ with Codex(config=codex_pool.app_server_config()) as codex:
             raise AssertionError("Offline host fell back")
         except urllib.error.HTTPError as error:
             assert error.code == 503
-        print("Offline DM queued and visible on the central Swarm page", flush=True)
+        run_on(central, f"""
+from hitch.main.runtime.codex_tools import ToolContext, handle_dynamic_tool_call
+for action in ("read", "get_worktree"):
+    result = handle_dynamic_tool_call(
+        {{"tool": "session", "arguments": {{"action": action, "session_id": "{recipient}"}}}},
+        ToolContext("", "{sender}"),
+    )
+    assert not result["success"] and "unavailable" in result["contentItems"][0]["text"], result
+""")
+        print("Offline session reads refused and DM queued on the central Swarm page", flush=True)
         processes.append(subprocess.Popen(["python", "manage.py", "hitch_daemon"], cwd="/tmp/remote", env=remote))
         for _ in range(30):
             if delivered():
@@ -142,6 +152,37 @@ assert reply["board_id"] == {msg["board_id"]}
         history = swarm.dm(sender, {"action": "read", "session_id": recipient})
         assert history["messages"][-1]["message"] == "reply test"
         print("Remote delivery, discovery and reciprocal history passed", flush=True)
+        # Separate shell processes exercise both directions from detached workers.
+        for host in ("a", "b"):
+            repo = Path("/tmp", host, "repo")
+            (repo / "tracked").write_text(host)
+            subprocess.run(["git", "-C", repo, "add", "tracked"], check=True)
+            subprocess.run(["git", "-C", repo, "-c", "user.name=test", "-c", "user.email=test@example.org",
+                            "commit", "-qm", f"commit on {host}"], check=True)
+            (repo / "dirty").write_text(f"dirty on {host}")
+            path = repo.parent / "test.jsonl"
+            path.write_text(json.dumps({"type": "event_msg", "payload": {
+                "type": "user_message", "message": f"hello from {host}",
+            }}))
+            SessionMetadata.all_hosts.create(
+                project=project, host_id=host, thread_id=f"test-{host}", cwd=str(repo), codex_path=str(path),
+            )
+        for env, caller, target in [(central, sender, "b"), (remote, recipient, "a")]:
+            run_on(env, f"""
+import json
+from hitch.main.runtime.codex_tools import ToolContext, handle_dynamic_tool_call
+def invoke(action, **args):
+    result = handle_dynamic_tool_call(
+        {{"tool": "session", "arguments": {{"action": action, **args}}}}, ToolContext("", "{caller}"),
+    )
+    assert result["success"], result
+    return json.loads(result["contentItems"][0]["text"])
+assert any(row["host"] == "{target}" for row in invoke("list")["sessions"])
+assert invoke("read", session_id="test-{target}")["messages"][0]["text"] == "hello from {target}"
+tree = invoke("get_worktree", session_id="test-{target}")
+assert "commit on {target}" in tree["commits"] and "dirty on {target}" in tree["untracked"], tree
+""")
+        print("Cross-host session discovery, conversations and worktrees passed in both directions", flush=True)
         assert b"retry:" in get(f"/sessions/{recipient}/stream/")
         form = get("/sessions/new/?host=b")
         assert b'value="b" selected>b<' in form

@@ -6,7 +6,7 @@ import re
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
-from typing import Literal, cast
+from typing import Any, Literal, cast
 
 from pygments import highlight
 from pygments.formatters import HtmlFormatter
@@ -107,6 +107,70 @@ def build_worktree_diff(cwd: str | None) -> DiffView:
         truncated = True
     text = "\n".join(lines)
     return _parse_unified_diff(text, truncated=truncated)
+
+
+def worktree_page(
+    cwd: str, *, offset: int, char_offset: int, budget: int, all_commits: bool,
+) -> dict[str, Any]:
+    """Page dirty patches followed by batches of commits, newest first."""
+    if not cwd:
+        raise GitCommandError("Missing worktree")
+    repo = _repo_root(Path(cwd))
+    head = _required_git_output(repo, ["rev-parse", "--verify", "--quiet", "HEAD"], allow_statuses={0, 1}).strip()
+    branch = _required_git_output(repo, ["symbolic-ref", "--short", "-q", "HEAD"], allow_statuses={0, 1}).strip()
+    base = _history_base(repo, branch) if head else None
+    result: dict[str, Any] = {"head": head or None, "branch": branch or None, "base": base, "next": None}
+    end = char_offset + budget
+
+    def append(key: str, text: str) -> bool:
+        nonlocal char_offset, budget
+        chunk = text[char_offset:char_offset + budget]
+        result[key] = result.get(key, "") + chunk
+        if char_offset + budget < len(text):
+            result["next"] = {"offset": offset, "char_offset": end}
+            return False
+        char_offset = max(0, char_offset - len(text))
+        budget -= len(chunk)
+        return True
+
+    if not offset:
+        if not append("staged", _required_git_output(repo, [*_DIFF_ARGS, "--cached", "--"])):
+            return result
+        if not append("unstaged", _required_git_output(repo, [*_DIFF_ARGS, "--"])):
+            return result
+        result["untracked"] = ""
+        for path in _untracked_paths(repo):
+            if not append("untracked", _synthetic_new_file_diff(repo, path) + "\n"):
+                return result
+
+    result["commits"] = ""
+    if head:
+        revision = f"{base}..{head}" if base and not all_commits else head
+        commits = _required_git_output(repo, [
+            "rev-list", "--max-count=11", f"--skip={offset}", revision, "--",
+        ]).splitlines()
+        if commits:
+            patches = _required_git_output(repo, [
+                "log", "--no-walk=unsorted", "--format=medium", "--diff-merges=first-parent",
+                "-p", *_DIFF_ARGS[1:], *commits[:10], "--",
+            ])
+            if append("commits", patches) and len(commits) > 10:
+                result["next"] = {"offset": offset + 10}
+    return result
+
+
+def _history_base(repo: Path, branch: str) -> str | None:
+    base = _branch_diff_base_ref(repo)
+    if base:
+        # The UI uses an empty tree for unrelated histories. A log needs a commit.
+        return base if _ref_exists(repo, f"{base}^{{commit}}") else None
+    for name in ("main", "master"):
+        ref = f"refs/heads/{name}"
+        if name != branch and _ref_exists(repo, ref):
+            base = _required_git_output(repo, ["merge-base", "HEAD", ref], allow_statuses={0, 1}).strip()
+            if base:
+                return base
+    return None
 
 
 def _worktree_diff_text(cwd: str | None) -> str:
@@ -236,12 +300,14 @@ def _git_output(cwd: Path, args: list[str], *, allow_statuses: set[int] | None =
     return result.stdout.decode("utf-8", errors="replace")
 
 
-def _untracked_diff(repo: Path) -> str:
+def _untracked_paths(repo: Path) -> list[str]:
     raw = _required_git_output(repo, ["ls-files", "--others", "--exclude-standard", "-z"])
-    if not raw:
-        return ""
+    return [p for p in raw.split("\0") if p]
+
+
+def _untracked_diff(repo: Path) -> str:
     pieces: list[str] = []
-    relpaths = [p for p in raw.split("\0") if p]
+    relpaths = _untracked_paths(repo)
     for relpath in relpaths[:_MAX_UNTRACKED_FILES]:
         piece = _synthetic_new_file_diff(repo, relpath)
         if piece:

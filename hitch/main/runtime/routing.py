@@ -17,7 +17,7 @@ from django.urls import Resolver404, resolve
 from django.views.decorators.csrf import csrf_exempt
 
 from hitch.main.models import CodexInstance, ProjectCheckout, SessionMetadata, current_host
-from hitch.main.runtime import streaming
+from hitch.main.runtime import daemon_client, session_tool, streaming
 from hitch.main.runtime.daemon_state import state_request
 from hitch.main.runtime.input_images import _INPUT_IMAGE_MAX_REQUEST_BYTES
 from hitch.main.sessions.settings_cookies import _SELECTED_PROJECT_COOKIE, _read_cookie, _valid_selected_project_id
@@ -150,13 +150,39 @@ def _poll(host: str) -> bytes:
             streaming.LONG_REQUEST_SLOTS.release()
 
 
+def forward_session(caller_host: str, owner: str, body: bytes) -> bytes:
+    if owner not in settings.HITCH_DAEMONS or not online(owner):
+        raise session_tool.SessionError("Session host unavailable.")
+    job = Job(owner, b"")
+    header = {"id": job.key, "hosts": settings.HITCH_HOSTS, "session_caller_host": caller_host}
+    job.payload = json.dumps(header).encode() + b"\n" + body
+    _enqueue(job)
+    try:
+        _, data = job.replies.get(timeout=12)
+        return data
+    except Empty as exc:
+        raise session_tool.SessionError("Session host timed out.") from exc
+    finally:
+        job.close()
+
+
 @csrf_exempt
 def daemon_api(request: HttpRequest, operation: str) -> HttpResponse:
     host = request.headers.get("X-Hitch-Host", "")
     token = settings.HITCH_DAEMONS.get(host)
+    if operation == "session" and host == current_host():
+        token = daemon_client.local_session_token()
     authorization = request.headers.get("Authorization", "").encode()
     if request.method != "POST" or not token or not secrets.compare_digest(authorization, f"Bearer {token}".encode()):
         return HttpResponse(status=403)
+    if operation == "session":
+        if not _pending.acquire(blocking=False):
+            return HttpResponse(status=503)
+        try:
+            return HttpResponse(session_tool.owner_request(host, request.read(8192), route=True),
+                                content_type="application/json")
+        finally:
+            _pending.release()
     if operation == "poll":
         return HttpResponse(_poll(host), content_type="application/octet-stream")
     if operation == "state":

@@ -39,6 +39,11 @@ only the authenticated central HTTP API. Remote daemons need no inbound port.
   with short polls.
   An unreachable owner returns 503. Hitch never starts a replacement turn
   elsewhere or automatically resubmits a browser POST.
+- `HOST-session-tool` The [session tool](session-tools.md) reads conversations
+  and worktrees on their owner. Detached workers send cross-host reads to
+  the authenticated central API. The server and owner both check the calling
+  host, session visibility and shared project. An offline host fails the
+  read without opening any local path on the caller.
 - `HOST-index` The session list merges all hosts, shows host IDs and uses
   shared live state plus the latest owner-published stage for remote rows.
   Each host independently refreshes its active and archived indexes, rollout
