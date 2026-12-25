@@ -166,19 +166,10 @@
             grid-template-columns: repeat(2, minmax(0, 1fr));
             gap: 1rem;
         }
-        .new-session-plan-effort-help {
-            margin: -0.5rem 0 0;
-            color: var(--text-muted);
-            font-size: 0.82rem;
-        }
         .new-session-prompt-row {
             display: grid;
             grid-template-columns: 2.6rem minmax(0, 1fr);
             align-items: start;
-            gap: 0.5rem;
-        }
-        .new-session-prompt-tools {
-            display: grid;
             gap: 0.5rem;
         }
         .prompt-history { position: relative; }
@@ -235,35 +226,6 @@
             overflow: hidden;
             overflow-wrap: anywhere;
             white-space: pre-wrap;
-        }
-        .plan-toggle {
-            width: 2.6rem;
-            min-width: 2.6rem;
-            height: 2.6rem;
-            padding: 0;
-            display: inline-flex;
-            align-items: center;
-            justify-content: center;
-            background: var(--surface);
-            color: var(--text-muted);
-            border: 1px solid var(--border-strong);
-            border-radius: var(--radius-sm);
-            font: inherit;
-            font-size: 0.8rem;
-            font-weight: 700;
-            line-height: 1;
-            cursor: pointer;
-            transition: background 0.12s ease, border-color 0.12s ease, color 0.12s ease;
-        }
-        .plan-toggle:hover {
-            background: var(--surface-2);
-            border-color: var(--accent);
-            color: var(--text);
-        }
-        .new-session-form[data-plan-mode="true"] .plan-toggle {
-            background: var(--accent);
-            border-color: var(--accent);
-            color: var(--accent-fg);
         }
         .empty-repos {
             color: var(--danger);
@@ -328,31 +290,27 @@
         <section class="new-session-panel" aria-labelledby="new-session-title">
             <form class="new-session-form" method="post" action="{{ new_session_url }}{% if host_ids %}?host={{ current_host }}{% endif %}" enctype="multipart/form-data" data-new-session-form>
                 {% csrf_token %}
-                <input type="hidden" name="plan_mode" value="" data-plan-mode-input>
                 <input type="hidden" name="rendered_model" value="{{ current_model }}">
                 <input type="hidden" name="rendered_reasoning_effort" value="{{ current_effort }}">
                 <div class="new-session-field">
                     <label for="new-session-prompt">Prompt</label>
                     <div class="new-session-prompt-row">
-                        <div class="new-session-prompt-tools">
-                            <button type="button" class="plan-toggle" aria-label="Plan mode" aria-pressed="false" data-plan-toggle>Plan</button>
-                            <details class="prompt-history" data-prompt-history>
-                                <summary aria-label="Recent prompts" title="Recent prompts">
-                                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                                        <path d="M3 11a9 9 0 1 1 2.6 7.4M3 4v7h7M12 7v5l3 2" />
-                                    </svg>
-                                </summary>
-                                <div class="prompt-history-panel" role="region" aria-label="Recent prompts">
-                                    <p>Recent prompts</p>
-                                    <ul class="prompt-history-list">
-                                        {% for prompt in recent_prompts %}
-                                        <li data-prompt-project="{{ prompt.project_id|default_if_none:bare_repo_project_value }}"{% if prompt.project_id != current_new_session_project_id %} hidden{% endif %}><button type="button" data-recent-prompt="{{ forloop.counter0 }}"><span>{{ prompt.prompt }}</span></button></li>
-                                        {% endfor %}
-                                        <li data-prompt-history-empty><p>No recent prompts yet for this project.</p></li>
-                                    </ul>
-                                </div>
-                            </details>
-                        </div>
+                        <details class="prompt-history" data-prompt-history>
+                            <summary aria-label="Recent prompts" title="Recent prompts">
+                                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                    <path d="M3 11a9 9 0 1 1 2.6 7.4M3 4v7h7M12 7v5l3 2" />
+                                </svg>
+                            </summary>
+                            <div class="prompt-history-panel" role="region" aria-label="Recent prompts">
+                                <p>Recent prompts</p>
+                                <ul class="prompt-history-list">
+                                    {% for prompt in recent_prompts %}
+                                    <li data-prompt-project="{{ prompt.project_id|default_if_none:bare_repo_project_value }}"{% if prompt.project_id != current_new_session_project_id %} hidden{% endif %}><button type="button" data-recent-prompt="{{ forloop.counter0 }}"><span>{{ prompt.prompt }}</span></button></li>
+                                    {% endfor %}
+                                    <li data-prompt-history-empty><p>No recent prompts yet for this project.</p></li>
+                                </ul>
+                            </div>
+                        </details>
                         <textarea id="new-session-prompt" name="prompt" autocomplete="off" placeholder="Describe what you want the agent to do...">{{ initial_new_session_prompt }}</textarea>
                     </div>
                 </div>
@@ -381,7 +339,6 @@
                 <div class="new-session-model-fields">
                     {% include "_model_effort_fields.html" %}
                 </div>
-                <p class="new-session-plan-effort-help" data-new-session-plan-effort-help hidden>Plan mode uses {{ plan_mode_reasoning_effort }} reasoning.</p>
                 <label>
                     Web search
                     <select name="web_search_mode">
@@ -455,16 +412,12 @@
                     promptHistory.querySelector("summary").focus();
                 }
             });
-            const newSessionPlanModeInput = newSessionForm && newSessionForm.querySelector("[data-plan-mode-input]");
-            const newSessionEffortSelect = newSessionForm && newSessionForm.querySelector("[data-settings-effort-select]");
-            const newSessionPlanEffortHelp = newSessionForm && newSessionForm.querySelector("[data-new-session-plan-effort-help]");
             const newSessionProjectSelect = newSessionForm && newSessionForm.querySelector("[data-new-session-project]");
             const newSessionRepoField = newSessionForm && newSessionForm.querySelector("[data-new-session-repo-field]");
             const newSessionRepoSelect = newSessionForm && newSessionForm.querySelector("[data-new-session-repo]");
             const newSessionAutoPr = newSessionForm && newSessionForm.querySelector("[data-new-session-auto-pr]");
             const newSessionImageInput = newSessionForm && newSessionForm.querySelector("[data-new-session-image-input]");
             const isBtw = {{ btw|yesno:"true,false" }};
-            const planToggle = newSessionForm.querySelector("[data-plan-toggle]");
             const bareRepoProjectValue = "{{ bare_repo_project_value|escapejs }}";
             function isSuperEnter(event) {
                 const hasSuper = event.metaKey
@@ -497,14 +450,6 @@
                     newSessionAutoPr.checked = option && option.dataset.autoPrDefault === "true";
                 }
             }
-            function setNewSessionPlanMode(enabled) {
-                if (!newSessionForm) return;
-                newSessionForm.dataset.planMode = enabled ? "true" : "false";
-                if (newSessionPlanModeInput) newSessionPlanModeInput.value = enabled ? "true" : "";
-                if (newSessionEffortSelect) newSessionEffortSelect.disabled = enabled;
-                if (newSessionPlanEffortHelp) newSessionPlanEffortHelp.hidden = !enabled;
-                planToggle.setAttribute("aria-pressed", String(enabled));
-            }
             function newSessionHasImages() {
                 return Boolean(newSessionImageInput && (newSessionImageInput.files || []).length);
             }
@@ -520,12 +465,7 @@
                 newSessionInput.reportValidity();
                 return false;
             }
-            setNewSessionPlanMode(false);
             syncNewSessionProjectFields();
-            planToggle.addEventListener("click", () => {
-                setNewSessionPlanMode(newSessionForm.dataset.planMode !== "true");
-                newSessionInput.focus();
-            });
             newSessionInput.addEventListener("input", clearNewSessionPromptValidity);
             {% if btw %}
             const question = new URLSearchParams(window.location.hash.slice(1)).get("question");

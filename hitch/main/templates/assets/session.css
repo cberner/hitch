@@ -1487,7 +1487,6 @@
             position: relative;
             flex: 0 0 auto;
         }
-        .composer .plan-toggle,
         .composer .slash-trigger {
             width: 2.6rem;
             min-width: 2.6rem;
@@ -1499,18 +1498,11 @@
             font-weight: 700;
             line-height: 1;
         }
-        .composer .plan-toggle { font-size: 0.8rem; }
-        .composer .plan-toggle:hover,
         .composer .slash-trigger:hover,
         .composer .slash-trigger[aria-expanded="true"] {
             background: var(--surface-2);
             border-color: var(--accent);
             color: var(--text);
-        }
-        .composer .plan-toggle[aria-pressed="true"] {
-            background: var(--accent);
-            border-color: var(--accent);
-            color: var(--accent-fg);
         }
         .slash-menu {
             position: absolute;
@@ -1937,7 +1929,6 @@
                 min-width: 100%;
             }
             .composer-command,
-            .composer .plan-toggle,
             .composer-attachment,
             .composer button.composer-attachment-clear,
             .composer button[data-composer-submit],

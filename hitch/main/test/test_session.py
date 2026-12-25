@@ -379,8 +379,8 @@ class SessionViewTests(TestCase):
 
         self.assertEqual(response.status_code, 200)
         self.assertContains(response, ">model<")
-        self.assertContains(response, 'data-normal-value="Unknown"')
-        self.assertContains(response, 'data-plan-value="gpt-stale"')
+        self.assertContains(response, 'data-next-message-value>Unknown</span>')
+        self.assertNotContains(response, 'data-next-message-value>gpt-stale</span>')
 
     @patch("hitch.main.views.common.Codex")
     def test_archived_session_menu_offers_unarchive(self, mock_codex: MagicMock) -> None:
@@ -588,15 +588,15 @@ class RolloutFileViewTests(TestCase):
         rollout_path = _make_rollout(self, rollout_lines)
         _patch_thread(self, mock_codex, _thread([], path=str(rollout_path)))
 
-        response = _get_session(self.client)
+        response = self.client.get(reverse("session", args=["thread-1"]))
 
         self.assertEqual(response.status_code, 200)
         self.assertContains(response, 'class="plan-card"')
         self.assertContains(response, "Fix Login CSRF Redirect Failure")
         self.assertNotContains(response, "Approve plan")
         self.assertNotContains(response, 'name="plan_action" value="approve"')
-        self.assertContains(response, 'data-initial-plan-mode="false"')
-        self.assertContains(response, 'name="default_plan_mode" value=""')
+        self.assertFalse(response.context["default_plan_mode"])
+        self.assertNotContains(response, "data-plan-toggle")
 
     @patch("hitch.main.views.common.Codex")
     def test_falls_back_to_sdk_on_rollout_failure_modes(self, mock_codex: MagicMock) -> None:

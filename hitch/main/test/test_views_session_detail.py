@@ -353,6 +353,7 @@ class SessionDetailFastPathTests(TestCase):
         self.assertNotContains(response, "Prompt 0")
         self.assertContains(response, "data-history-all")
         self.assertTrue(response.context["default_plan_mode"])
+        self.assertContains(response, "data-next-message-value>medium</span>")
         self.assertEqual(
             response.context["token_usage"],
             {"input": "80", "cached": "20", "output": "30"},

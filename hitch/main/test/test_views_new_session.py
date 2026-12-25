@@ -1210,6 +1210,7 @@ class NewSessionViewTests(TestCase):
             reverse("new_session"),
             {"prompt": "Existing draft", "project": str(project.pk)},
         )
+        self.assertNotContains(response, "data-plan-toggle")
         with sync_playwright() as playwright:
             try:
                 browser = playwright.chromium.launch(headless=True)
@@ -1223,14 +1224,8 @@ class NewSessionViewTests(TestCase):
                 textarea = page.locator("#new-session-prompt")
                 project_select = page.locator("[data-new-session-project]")
                 visible_entries = history.locator("[data-recent-prompt]:visible")
-                plan_bounds = page.locator("[data-plan-toggle]").bounding_box()
-                trigger_bounds = trigger.bounding_box()
-                assert plan_bounds is not None and trigger_bounds is not None
-                self.assertEqual(plan_bounds["x"], trigger_bounds["x"])
-                self.assertGreater(trigger_bounds["y"], plan_bounds["y"] + plan_bounds["height"])
                 self.assertEqual(page.locator("[data-slash-trigger]").count(), 0)
-                page.locator("[data-plan-toggle]").click()
-                self.assertEqual(page.locator("[data-plan-mode-input]").input_value(), "true")
+                self.assertTrue(page.locator("[data-settings-effort-select]").is_enabled())
                 trigger.focus()
                 page.keyboard.press("Enter")
                 self.assertTrue(history.evaluate("element => element.open"))

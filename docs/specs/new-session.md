@@ -11,9 +11,9 @@ Status: Implemented
   the editable prompt with a link to the main chat, instructions for reading
   its transcript as context, and space for the question. Focus the end of
   the prompt. Default Auto-PR off. Cancel returns to the main chat.
-- `NS-commands`: The new-session form has no slash commands. Both composers
-  provide a separate Plan toggle. Former slash commands are ordinary text.
-- `NS-prompt-history`: A small history icon directly below the Plan button opens a
+- `NS-commands`: The new-session form has no slash commands. Neither composer
+  offers a Plan toggle. Former slash commands are ordinary text.
+- `NS-prompt-history`: A small history icon beside the prompt field opens a
   scrollable list of the 20 most recent nonblank initial session prompts saved by Hitch,
   newest first, from the project currently selected in the new-session form.
   Changing the project immediately updates the list. Include archived sessions;
