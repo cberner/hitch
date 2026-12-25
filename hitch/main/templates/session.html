@@ -103,15 +103,13 @@
             </p>
             {% endif %}
             {% if not active_worker %}
-            <p class="next-message" aria-label="Settings for the next message" data-next-message-config>
+            <p class="next-message" aria-label="Settings for the next message">
                 {% for item in next_message_config %}
                 <span class="next-message-item"
                       data-next-message-item
-                      data-setting="{{ item.label }}"
-                      data-normal-value="{{ item.value }}"
-                      data-plan-value="{{ item.plan_value }}">
+                      data-setting="{{ item.label }}">
                     <span class="next-message-label">{{ item.label }}</span>
-                    <span class="next-message-value" data-next-message-value>{{ item.value }}</span>
+                    <span class="next-message-value" data-next-message-value>{% if default_plan_mode %}{{ item.plan_value }}{% else %}{{ item.value }}{% endif %}</span>
                 </span>
                 {% endfor %}
             </p>
@@ -343,13 +341,8 @@
           enctype="multipart/form-data"
           action="{{ send_message_url }}"
           data-composer
-          data-stream-url="{{ stream_url }}"
-          data-plan-mode="{{ default_plan_mode|yesno:'true,false' }}"
-          data-initial-plan-mode="{{ default_plan_mode|yesno:'true,false' }}">
+          data-stream-url="{{ stream_url }}">
         {% csrf_token %}
-        <input type="hidden" name="plan_mode" value="{% if default_plan_mode %}true{% endif %}" data-plan-mode-input>
-        <input type="hidden" name="default_plan_mode" value="{% if default_plan_mode %}true{% endif %}">
-        <input type="hidden" name="plan_mode_explicit" value="" data-plan-mode-explicit-input>
         <div class="composer-questions" data-pending-question-bar hidden>
             <button type="button" data-pending-questions aria-live="polite"></button>
         </div>
@@ -360,7 +353,6 @@
                     <a href="{{ btw_url }}" role="menuitem" data-slash-btw>/btw · Ask a side question</a>
                 </div>
             </div>
-            <button type="button" class="plan-toggle" aria-label="Plan mode" aria-pressed="{{ default_plan_mode|yesno:'true,false' }}" data-plan-toggle>Plan</button>
             <label class="composer-attachment" data-image-button>
                 Image
                 <input type="file"

@@ -270,7 +270,6 @@ def _render_new_session_page(request: HttpRequest) -> HttpResponse:
         {
             "login_url": reverse("login"),
             "register_url": reverse("register"),
-            "plan_mode_reasoning_effort": _PLAN_MODE_REASONING_EFFORT.value,
             "recent_prompts": list(
                 RecentPrompt.objects.order_by("-pk").values("prompt", "project_id")
             ),

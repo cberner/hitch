@@ -237,8 +237,6 @@
                         for (const [setting, value] of Object.entries({ model: result.model, reasoning: result.effort })) {
                             const item = document.querySelector(`[data-next-message-item][data-setting='${setting}']`);
                             if (!item) continue;
-                            item.dataset.normalValue = value;
-                            item.dataset.planValue = value;
                             item.querySelector("[data-next-message-value]").textContent = value;
                         }
                         const status = document.querySelector("[data-model-settings-status]");
@@ -463,22 +461,15 @@
                 try {
                     input.value = window.sessionStorage.getItem(draftKey) ?? input.value;
                 } catch {}
-                const planModeInput = composer.querySelector("[data-plan-mode-input]");
-                const planModeExplicitInput = composer.querySelector("[data-plan-mode-explicit-input]");
                 const slashCommand = composer.querySelector("[data-slash-command]");
                 const slashTrigger = composer.querySelector("[data-slash-trigger]");
                 const slashMenu = composer.querySelector("[data-slash-menu]");
-                const planToggle = composer.querySelector("[data-plan-toggle]");
                 const btw = composer.querySelector("[data-slash-btw]");
                 const imageButton = composer.querySelector("[data-image-button]");
                 const imageInput = composer.querySelector("[data-image-input]");
                 const imageSummary = composer.querySelector("[data-image-summary]");
                 const imageClear = composer.querySelector("[data-image-clear]");
                 const liveWork = document.querySelector("[data-live-work]");
-                const nextMessageConfig = document.querySelector("[data-next-message-config]");
-                const nextMessageItems = nextMessageConfig
-                    ? nextMessageConfig.querySelectorAll("[data-next-message-item]")
-                    : [];
                 const composerHeightProperty = "--composer-height";
                 const composerKeyboardOffsetProperty = "--composer-keyboard-offset";
                 const mobileComposerQuery = window.matchMedia("(max-width: 640px)");
@@ -584,28 +575,6 @@
                         (delay) => window.setTimeout(scheduleComposerKeyboardOffset, delay),
                     );
                 };
-                const syncNextMessageConfig = () => {
-                    const planMode = composer.dataset.planMode === "true";
-                    if (nextMessageConfig) {
-                        nextMessageConfig.dataset.planMode = planMode ? "true" : "false";
-                    }
-                    for (const item of nextMessageItems) {
-                        const value = item.querySelector("[data-next-message-value]");
-                        if (!value) continue;
-                        value.textContent = planMode
-                            ? item.dataset.planValue || item.dataset.normalValue || ""
-                            : item.dataset.normalValue || "";
-                    }
-                };
-                const setPlanMode = (enabled, explicit = false) => {
-                    composer.dataset.planMode = enabled ? "true" : "false";
-                    if (planModeInput) planModeInput.value = enabled ? "true" : "";
-                    if (planModeExplicitInput) {
-                        planModeExplicitInput.value = explicit ? "true" : "";
-                    }
-                    planToggle.setAttribute("aria-pressed", String(enabled));
-                    syncNextMessageConfig();
-                };
                 const syncSlashMenuStatusOffset = () => {
                     if (!liveWork || !slashMenu) return;
                     if (slashMenu.hidden) {
@@ -626,7 +595,6 @@
                     slashTrigger.setAttribute("aria-expanded", "true");
                     syncSlashMenuStatusOffset();
                 };
-                setPlanMode(composer.dataset.initialPlanMode === "true");
                 sync();
                 syncImageSummary();
                 const composerResizeObserver = "ResizeObserver" in window
@@ -649,10 +617,6 @@
                         }
                     });
                 }
-                planToggle.addEventListener("click", () => {
-                    setPlanMode(composer.dataset.planMode !== "true", true);
-                    input.focus();
-                });
                 btw.addEventListener("click", () => {
                     if (input.value.trim() === "/") {
                         input.value = "";
