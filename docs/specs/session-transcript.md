@@ -233,9 +233,11 @@ space used by repetitive reasoning, command, file-change, and web-search activit
 - `ST-history-preview`: Large sessions initially render a bounded preview of
   recent persisted user and agent messages. Scrolling upward loads older
   preview pages. An earlier page arriving after Jump to latest must keep
-  the reader at the bottom and following live updates. When the active turn
-  spans pages, look past tool-only pages within a bounded search and use a
-  shared completed agent message ID to continue live updates after the persisted preview.
+  the reader at the bottom and following live updates. Show saved replies before
+  the live stream connects, even when the active prompt fits in the preview.
+  Look past tool-only pages within a bounded search and use a shared completed
+  agent message ID to continue live updates after the persisted preview.
+  Older pages must retain every reply between the prompt and the preview.
   Keep this boundary on reconnect and restore pending questions, approvals,
   goals and task plans from before it. Without a verified match, retain the
   existing transcript ownership rules.
