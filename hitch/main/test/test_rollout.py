@@ -225,7 +225,7 @@ class SessionHistoryPageTests(TestCase):
         self.assertEqual(page.flat_entries[1]["phase"], "commentary")
 
 
-    def test_retains_active_user_boundary_beyond_message_target(self) -> None:
+    def test_active_prompt_beyond_message_target_does_not_skip_replies(self) -> None:
         lines = [
             _line("event_msg", {"type": "user_message", "message": "Old prompt"}),
             _line("event_msg", {"type": "agent_message", "message": "Old answer"}),
@@ -253,8 +253,8 @@ class SessionHistoryPageTests(TestCase):
 
         self.assertIsNotNone(page)
         assert page is not None
-        self.assertEqual(page.flat_entries[0]["kind"], "user")
-        self.assertTrue(page.flat_entries[0]["_hitch_active_user"])
+        self.assertTrue(page.active_turn_unresolved)
+        self.assertEqual([entry["text"] for entry in page.flat_entries], ["Active answer 3", "Active answer 4"])
         older = rollout.session_history_page(
             path,
             before_offset=page.start_offset,
@@ -264,7 +264,7 @@ class SessionHistoryPageTests(TestCase):
         assert older is not None
         self.assertEqual(
             [entry["text"] for entry in older.flat_entries],
-            ["Old prompt", "Old answer"],
+            ["Active answer 1", "Active answer 2"],
         )
 
     def test_matches_delayed_oversized_active_prompt_but_not_older_repeat(

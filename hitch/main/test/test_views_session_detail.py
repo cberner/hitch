@@ -52,14 +52,14 @@ from hitch.main.views import common as common_views
 
 class SessionDetailFastPathTests(TestCase):
     @patch.object(common_views, "_SESSION_HISTORY_MIN_BYTES", 1)
-    @patch.object(rollout_module, "_HISTORY_SCAN_MAX_RECORDS", 2)
     @patch("hitch.main.caches._start_models_refresh_thread")
     @patch("hitch.main.runtime.codex_pool.worker_is_alive", return_value=True)
     @patch("hitch.main.runtime.streaming._is_done", return_value=True)
     def test_long_active_turn_replays_only_newer_items_and_restores_questions(self, *_mocks: MagicMock) -> None:
         replies = [
             _rollout_line("event_msg", {"type": "item_completed", "item": {
-                "type": "AgentMessage", "id": str(i), "content": [{"type": "Text", "text": f"Reply {i}"}],
+                "type": "AgentMessage", "id": str(i), "phase": "commentary",
+                "content": [{"type": "Text", "text": f"Reply {i}"}],
             }}) for i in range(4)
         ]
         path = _make_rollout(self, [
@@ -85,6 +85,12 @@ class SessionDetailFastPathTests(TestCase):
         self.assertNotIn("transcript_after", self.client.get(url).context["stream_url"])
         for i in range(4):
             append("item/completed", item={"type": "agentMessage", "id": str(i), "text": f"Reply {i}"})
+        single_page = self.client.get(url)
+        self.assertFalse(single_page.context["history_next_url"])
+        self.assertNotContains(single_page, "data-pending-user")
+        self.assertContains(single_page, "Keep going", count=1)
+        self.assertContains(single_page, "Agent (thinking)", count=4)
+        self.assertContains(single_page, "Reply 3", count=1)
         append("input/resolved", id=1, response={"answers": {"choice": "Done"}})
         # A tool-only tail can fill whole rollout pages and push the shared
         # completion far behind the end of the much larger worker log.
@@ -92,11 +98,12 @@ class SessionDetailFastPathTests(TestCase):
             for _ in range(4):
                 f.write("\n" + _rollout_line("response_item", {"type": "function_call_output", "output": "tool"}))
         append("item/commandExecution/outputDelta", delta="x" * (2 * 1024 * 1024))
-        page = self.client.get(url)
-        self.assertContains(page, "Reply 3")
-        self.assertNotContains(page, "Reply 0")
-        self.assertNotContains(page, "data-pending-user")
-        self.assertContains(self.client.get(page.context["history_next_url"]), "Reply 0")
+        with patch.object(rollout_module, "_HISTORY_SCAN_MAX_RECORDS", 2):
+            page = self.client.get(url)
+            self.assertContains(page, "Reply 3")
+            self.assertNotContains(page, "Reply 0")
+            self.assertNotContains(page, "data-pending-user")
+            self.assertContains(self.client.get(page.context["history_next_url"]), "Reply 0")
         append("item/completed", item={"type": "agentMessage", "id": "4", "text": "New reply"})
 
         def replay(response: Any) -> list[dict[str, Any]]:
@@ -105,6 +112,7 @@ class SessionDetailFastPathTests(TestCase):
             return [json.loads(frame[6:]) for frame in stream.streaming_content if frame.startswith(b"data: ")]
 
         events = replay(page)
+        self.assertEqual(replay(single_page), events)
         self.assertEqual([event["method"] for event in events], [
             "input/requested", "turn/plan/updated", "input/resolved", "item/completed",
         ])

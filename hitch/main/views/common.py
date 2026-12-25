@@ -715,14 +715,10 @@ def _render_session_detail(
     active_turn_unresolved = bool(
         history_page is not None and history_page.active_turn_unresolved
     )
-    # When the active turn extends beyond the preview, keep persisted messages
-    # through a shared completion. Pin this boundary across SSE reconnects.
+    # Show saved messages before SSE connects, even when the whole active
+    # turn fits in the preview. Pin the shared completion across reconnects.
     transcript_after = 0
-    if (
-        history_page is not None and history_page.has_older
-        and active_instance is not None and active_stream_owns_turn
-        and not _entries_include_active_turn(entries, active_instance)
-    ):
+    if history_page is not None and active_instance is not None and active_stream_owns_turn:
         shared = streaming.preview_boundary(active_instance, entries)
         if shared is not None:
             last_entry, transcript_after = shared

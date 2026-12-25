@@ -292,11 +292,16 @@ def session_history_page(
                             payload.get(_HISTORY_ACTIVE_USER_KEY) is True
                         )
                         active_boundary_found = active_boundary_found or active_boundary
-                        if len(selected) < message_target or active_boundary:
+                        if len(selected) < message_target:
                             selected.append(entry)
                             start_offset = offset
                             if payload.get("type") != "user_message":
                                 leading_user_text = None
+                        elif active_boundary:
+                            # Keep the cursor contiguous with the preview. Jumping
+                            # back to the prompt would skip intervening replies
+                            # when SSE resumes after a shared completion.
+                            active_turn_unresolved = True
                         if payload.get("type") == "user_message":
                             leading_user_text = _user_message_text(payload)
                         if (
