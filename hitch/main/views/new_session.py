@@ -203,7 +203,7 @@ def _prefill_project_for_new_session_page(
     if raw_project_id is None:
         return None
     raw_project_id = raw_project_id.strip()
-    if not raw_project_id:
+    if not raw_project_id or raw_project_id == _BARE_REPO_PROJECT_VALUE:
         return None
     try:
         project_id = int(raw_project_id)
@@ -237,13 +237,14 @@ def _render_new_session_page(request: HttpRequest) -> HttpResponse:
     cookie_updates = resolved_settings.cookie_updates
     projects = list(Project.objects.all())
     current_project = _selected_project_for_settings(current_settings, projects)
+    bare_repo_requested = request.GET.get("project") == _BARE_REPO_PROJECT_VALUE
     prefill_bare_repo_cwd = ""
     prefill_project = _prefill_project_for_new_session_page(request, projects, repo_set=repo_set)
     if prefill_project is not None:
         current_project = prefill_project
     else:
         prefill_bare_repo_cwd = _prefill_bare_repo_cwd_for_new_session_page(request, repo_set=repo_set)
-        if prefill_bare_repo_cwd:
+        if prefill_bare_repo_cwd or bare_repo_requested:
             current_project = None
     settings_context = common._settings_context(rendered_settings, models_data)
     new_session_context = _new_session_form_context(
@@ -252,6 +253,7 @@ def _render_new_session_page(request: HttpRequest) -> HttpResponse:
         settings_context["projects"],
         initial_prompt=request.GET.get("prompt", ""),
         prefill_bare_repo_cwd=prefill_bare_repo_cwd,
+        require_repo_selection=bare_repo_requested and not prefill_bare_repo_cwd,
         repos=repos,
     )
     btw = request.GET.get("btw", "")

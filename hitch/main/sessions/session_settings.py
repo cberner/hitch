@@ -54,6 +54,7 @@ def _new_session_form_context(
     *,
     initial_prompt: str = "",
     prefill_bare_repo_cwd: str = "",
+    require_repo_selection: bool = False,
     repos: list[str] | None = None,
 ) -> dict[str, Any]:
     if repos is None:
@@ -64,7 +65,7 @@ def _new_session_form_context(
     saved_repo = ""
     if prefill_bare_repo_cwd:
         saved_repo = prefill_bare_repo_cwd
-    elif current_settings.last_selected_repo in repo_set:
+    elif not require_repo_selection and current_settings.last_selected_repo in repo_set:
         saved_repo = current_settings.last_selected_repo
     new_session_projects = [
         project for project in projects if project.repo_path in repo_set
@@ -74,7 +75,7 @@ def _new_session_form_context(
     )
     current_new_session_project = (
         None
-        if prefill_bare_repo_cwd or unavailable_project
+        if prefill_bare_repo_cwd or require_repo_selection or unavailable_project
         else _new_session_project_for_dialog(
             current_project, saved_repo, new_session_projects
         )
@@ -85,6 +86,7 @@ def _new_session_form_context(
     )
     return {
         "repos": repos,
+        "require_repo_selection": require_repo_selection,
         "new_session_projects": new_session_projects,
         "unavailable_project": unavailable_project,
         "new_session_url": reverse("new_session"),
