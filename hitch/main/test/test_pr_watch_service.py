@@ -16,7 +16,7 @@ from hitch.main.test.support import _seed_cookies
 from hitch.main.test.test_pr_watch import _PR_URL, _observation
 from hitch.main.views import settings as settings_views
 from hitch.main.workflows import pr_tracking, pr_watch, pr_watch_service
-from hitch.main.workflows.gh_observations import _gh_watch_feedback
+from hitch.main.workflows.gh_observations import _copy_gh_review_fields, _gh_watch_feedback
 
 
 class PersistentPrWatchTests(TestCase):
@@ -154,6 +154,26 @@ class PersistentPrWatchTests(TestCase):
         state = SessionPullRequest.objects.get(pk=self.record.pk).state
         deliveries[0]()
         self.assertEqual(SessionPullRequest.objects.get(pk=self.record.pk).state, state)
+
+    @patch("hitch.main.runtime.codex_pool._spawn_turn")
+    @patch("hitch.main.workflows.pr_watch.observe_pr")
+    def test_comment_after_approval_resumes_watch_without_changing_gate(
+        self, observe: MagicMock, spawn: MagicMock,
+    ) -> None:
+        approval = {"author": {"login": "alex"}, "state": "APPROVED", "submittedAt": "2026-01-01"}
+        comment = {**approval, "state": "COMMENTED", "submittedAt": "2026-01-02", "body": "Please fix this"}
+        payload = {"reviews": [approval, comment], "latestReviews": [comment]}
+        fields: dict[str, Any] = {}
+        _copy_gh_review_fields(fields, payload)
+        self.assertEqual(fields["review_signal"], "approved")
+        feedback = _gh_watch_feedback(payload, [], fields)
+        self.assertEqual(feedback.count("Please fix this"), 1)
+        pr_tracking.record_pr_watch_result(
+            self.registration, pr_watch._result_from_observation("ready", _observation()),
+        )
+        observe.return_value = _observation(fields, feedback=feedback)
+        pr_watch_service.poll_registered_prs()
+        spawn.assert_called_once()
 
     @patch("hitch.main.runtime.codex_pool._spawn_turn")
     @patch("hitch.main.workflows.pr_watch.observe_pr")

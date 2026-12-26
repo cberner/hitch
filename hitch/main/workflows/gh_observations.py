@@ -100,14 +100,18 @@ def _copy_gh_review_fields(target: dict[str, Any], payload: dict[str, Any]) -> N
         target["review_signal"] = ""
 
 
-def _effective_gh_reviews(payload: dict[str, Any]) -> list[Any]:
+def _gh_review_history(payload: dict[str, Any]) -> list[Any]:
     """Combine gh's capped history with GitHub's latest-per-author view."""
     reviews = payload.get("reviews")
     history = list(reviews) if isinstance(reviews, list) else []
     latest_reviews = payload.get("latestReviews")
     if isinstance(latest_reviews, list):
         history.extend(latest_reviews)
-    return latest_effective_reviews_by_author(history)
+    return history
+
+
+def _effective_gh_reviews(payload: dict[str, Any]) -> list[Any]:
+    return latest_effective_reviews_by_author(_gh_review_history(payload))
 
 
 def _copy_gh_reaction_fields(target: dict[str, Any], payload: dict[str, Any]) -> None:
@@ -442,10 +446,20 @@ def _gh_comment_feedback(payload: dict[str, Any]) -> str:
         text = _gh_body_item_feedback("comment", comment)
         if text:
             items.append(text)
+    # A comment-only review is feedback even when the author's earlier
+    # approval or change request still controls the review gate.
+    comments: dict[tuple[str, str], str] = {}
+    for review in _list_dicts(_gh_review_history(payload)):
+        if string_from_any(review.get("state")).upper() != "COMMENTED":
+            continue
+        text = _gh_body_item_feedback("review commented", review)
+        if text:
+            comments[(string_from_any(review.get("submittedAt")), text)] = text
+    items.extend(text for _, text in sorted(comments, key=lambda key: key[0])[-5:])
     reviews = [
         review
         for review in _list_dicts(_effective_gh_reviews(payload))
-        if string_from_any(review.get("body"))
+        if string_from_any(review.get("body")) and string_from_any(review.get("state")).upper() != "COMMENTED"
     ]
     blocking_reviews = [
         review
