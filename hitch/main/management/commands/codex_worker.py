@@ -115,6 +115,7 @@ from hitch.main.runtime.question_transport import QuestionClient, is_user_input_
 from hitch.main.runtime.question_transport import QuestionCodex as Codex
 from hitch.main.runtime.systemd_isolation import worker_oom_context
 from hitch.main.runtime.turn_errors import CapacityFailureTracker
+from hitch.main.sessions.agent_tasks import SWARM_DM_AGENT_KIND
 from hitch.main.sessions.hitch_instructions import combined_developer_instructions
 from hitch.main.sessions.session_images import render_shared_images
 from hitch.main.sessions.session_settings import _PLAN_MODE_REASONING_EFFORT
@@ -1861,7 +1862,8 @@ def _make_approval_handler(
                     cwd=instance.cwd,
                     thread_id=instance.thread_id,
                     instance_id=instance.pk,
-                    agent_kind=instance.agent_kind,
+                    # DM turns use the ordinary session's tool permissions.
+                    agent_kind="" if instance.agent_kind == SWARM_DM_AGENT_KIND else instance.agent_kind,
                     user_message_index=instance.user_message_index,
                     cancel_requested=lambda: _cancel_requested or question_cancelled(),
                     on_response_sent=on_response_sent,
