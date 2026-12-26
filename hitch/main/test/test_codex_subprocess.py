@@ -3561,7 +3561,7 @@ class SteerInstanceTests(TestCase):
                 input_image_paths=["/tmp/screen.png"],
             )
 
-            self.assertIsNotNone(result)
+            self.assertIsInstance(result, codex_pool.PendingSteer)
             mock_kill.assert_called_once_with(4321, signal.SIGUSR1)
             line = codex_pool.control_path_for(target).read_text(encoding="utf-8")
             payload = json.loads(line)
@@ -3638,7 +3638,7 @@ class SteerInstanceTests(TestCase):
                 prompt="also inspect migrations",
             )
 
-            self.assertIsNotNone(result)
+            self.assertIsInstance(result, codex_pool.PendingSteer)
             mock_identity.assert_called_once_with(4321, instance.pk)
             mock_kill.assert_not_called()
             self.assertTrue(codex_pool.control_path_for(instance).exists())
@@ -3885,7 +3885,7 @@ class SteerInstanceTests(TestCase):
                 input_image_paths=["/tmp/screen.png"],
             )
 
-            self.assertIsNotNone(result)
+            self.assertIsInstance(result, codex_pool.PendingSteer)
             mock_identity.assert_called_once_with(4321, instance.pk)
             mock_kill.assert_called_once_with(4321, signal.SIGUSR1)
             self.assertTrue(codex_pool.control_path_for(instance).exists())

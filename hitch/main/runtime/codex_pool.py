@@ -524,13 +524,20 @@ def interrupt_instance(
     return _interrupt_instance(instance, force=force, error=error)
 
 
+@dataclass(frozen=True)
+class PendingSteer:
+    instance: CodexInstance
+    request_id: str
+
+
 def steer_instance(
     instance_id: int,
     *,
     expected_thread_id: str,
     prompt: str,
     input_image_paths: list[str] | None = None,
-) -> CodexInstance | None:
+    dm_id: int | None = None,
+) -> CodexInstance | PendingSteer | None:
     """Steer a specific active worker, identified by its primary key.
 
     Mirrors ``interrupt_instance``'s stale-tab protection: the posted worker
@@ -550,7 +557,7 @@ def steer_instance(
     kwargs: dict[str, Any] = {"prompt": prompt}
     if input_image_paths:
         kwargs["input_image_paths"] = input_image_paths
-    return _steer_instance(instance, **kwargs)
+    return _steer_instance(instance, dm_id=dm_id, **kwargs)
 
 
 def control_path_for(instance: CodexInstance) -> Path:
@@ -597,7 +604,8 @@ def _steer_instance(
     *,
     prompt: str,
     input_image_paths: list[str] | None = None,
-) -> CodexInstance | None:
+    dm_id: int | None = None,
+) -> CodexInstance | PendingSteer | None:
     """Queue one steer request for ``instance`` and nudge its worker.
 
     The payload is appended before the signal so the worker never wakes up to
@@ -621,7 +629,7 @@ def _steer_instance(
     if not _track_steer_input_attachments(instance, image_paths):
         return None
     images_tracked = bool(image_paths)
-    steer_id = uuid.uuid4().hex
+    steer_id = uuid.uuid4().hex if dm_id is None else f"dm-{dm_id}"
     try:
         payload: dict[str, Any] = {
             "op": "steer",
@@ -635,87 +643,108 @@ def _steer_instance(
         if images_tracked:
             _remove_input_attachment_paths(instance, image_paths)
         return None
-    if instance.status != CodexInstance.STATUS_RUNNING:
-        instance.refresh_from_db()
-        if not instance.is_active:
-            if images_tracked:
-                _remove_input_attachment_paths(instance, image_paths)
-            return None
-        return instance
-    try:
-        os.kill(instance.pid, signal.SIGUSR1)
-    except ProcessLookupError:
-        if images_tracked:
-            _remove_input_attachment_paths(instance, image_paths)
-        _mark_failed(instance, "worker process exited before steer")
-        return None
-    except OSError:
-        return instance
-    return _await_steer_ack(
-        instance, steer_id, image_paths=image_paths, images_tracked=images_tracked
-    )
+    if instance.status == CodexInstance.STATUS_RUNNING:
+        try:
+            os.kill(instance.pid, signal.SIGUSR1)
+        except ProcessLookupError:
+            _mark_failed(instance, "worker process exited before steer")
+        except OSError:
+            # The control thread also polls without a signal.
+            pass
+    return _await_steer_ack(instance, steer_id, image_paths=image_paths, wait=dm_id is None)
 
 
 def _await_steer_ack(
-    instance: CodexInstance,
-    steer_id: str,
-    *,
-    image_paths: list[str],
-    images_tracked: bool,
-) -> CodexInstance | None:
-    """Wait for the worker to record the steer's delivery outcome.
+    instance: CodexInstance, steer_id: str, *, image_paths: list[str], wait: bool,
+) -> CodexInstance | PendingSteer | None:
+    """Only a positive worker acknowledgement confirms delivery.
 
-    A turn can complete while the steer is in flight: the worker's final
-    drain still reads the payload but the SDK rejects steering a finished
-    turn, and anything appended after that drain is never read at all --
-    previously both shapes were reported as a successful steer and the
-    user's message silently vanished. The worker now acks every delivery
-    attempt; a failed ack (or no ack by the time the row turns terminal)
-    means the message was never delivered, so return None and let the
-    caller preserve it as a follow-up turn. A worker that stays RUNNING
-    without ever acking (wedged drain) falls back to the old optimistic
-    answer at the timeout rather than risking a duplicate turn.
+    Swarm polls on subsequent ticks so a worker in capacity backoff never
+    blocks delivery to another recipient.
     """
     control_path = control_path_for(instance)
-    deadline = time.monotonic() + _STEER_ACK_TIMEOUT_SECONDS
+    deadline = time.monotonic() + (_STEER_ACK_TIMEOUT_SECONDS if wait else 0)
     while True:
         delivered = _read_steer_ack(control_path, steer_id)
-        if delivered is True:
-            return instance
-        if delivered is False:
-            # The worker already discarded the steer's duplicated attachments.
-            return None
+        if delivered is not None:
+            return instance if delivered else None
         instance.refresh_from_db()
         if not instance.is_active:
-            if images_tracked:
+            # The final drain can acknowledge between our read and the status change.
+            if _read_steer_ack(control_path, steer_id):
+                return instance
+            if image_paths:
                 _remove_input_attachment_paths(instance, image_paths)
             return None
         if time.monotonic() >= deadline:
-            return instance
+            return PendingSteer(instance, steer_id)
         time.sleep(_STEER_ACK_POLL_SECONDS)
+
+
+def _control_records(path: Path) -> list[dict[str, Any]]:
+    records = []
+    try:
+        data = path.read_bytes()
+    except FileNotFoundError:
+        return []
+    for raw in data.split(b"\n")[:-1]:
+        try:
+            record = json.loads(raw.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            continue
+        if isinstance(record, dict) and isinstance(record.get("id"), str):
+            records.append(record)
+    return records
 
 
 def _read_steer_ack(
     control_path: Path, steer_id: str, *, op: str = "steer_ack",
 ) -> bool | None:
     try:
-        data = control_path.read_bytes()
+        records = _control_records(control_path)
     except OSError:
         return None
-    for raw in data.split(b"\n"):
-        if not raw:
+    for record in reversed(records):
+        if record["id"] != steer_id:
             continue
-        try:
-            record = json.loads(raw.decode("utf-8"))
-        except (UnicodeDecodeError, json.JSONDecodeError):
-            continue
-        if (
-            isinstance(record, dict)
-            and record.get("op") == op
-            and record.get("id") == steer_id
-        ):
+        if record.get("op") == op:
             return bool(record.get("delivered"))
+        if record.get("op") == "steer":
+            break
     return None
+
+
+def dm_steer_status(instance: CodexInstance, dm_id: int) -> bool | None:
+    """Return True for delivered, None for queued, or False for retryable."""
+    for record in reversed(_control_records(control_path_for(instance))):
+        if record["id"] != f"dm-{dm_id}":
+            continue
+        if record.get("op") == "steer_ack":
+            return bool(record.get("delivered"))
+        if record.get("op") == "steer":
+            return None if instance.is_active else False
+    return False
+
+
+def unconfirmed_steers(instance: CodexInstance | None) -> list[dict[str, Any]]:
+    if not instance or not instance.events_path:
+        return []
+    try:
+        records = _control_records(control_path_for(instance))
+    except OSError:
+        logger.exception("Cannot read pending steers for worker %s", instance.pk)
+        return []
+    pending = {r["id"] for r in records if r.get("op") == "steer_pending"}
+    acks = {r["id"]: r.get("delivered") for r in records if r.get("op") == "steer_ack"}
+    return [
+        {
+            "prompt": r.get("input"),
+            "images": bool(r.get("inputImagePaths")),
+            "queued": instance.is_active and r["id"] not in acks,
+        }
+        for r in records
+        if r.get("op") == "steer" and r["id"] in pending and not acks.get(r["id"])
+    ]
 
 
 def _append_control_request(instance: CodexInstance, payload: dict[str, Any]) -> None:

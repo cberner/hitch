@@ -593,6 +593,7 @@ class SwarmMessage(models.Model):
     created_at = models.DateTimeField(auto_now_add=True)
     recipient = models.ForeignKey(SessionMetadata, null=True, on_delete=models.CASCADE, related_name="+")
     delivered_at = models.DateTimeField(null=True)
+    steer_instance = models.ForeignKey(CodexInstance, null=True, on_delete=models.SET_NULL, related_name="+")
 
     class Meta:
         indexes = [

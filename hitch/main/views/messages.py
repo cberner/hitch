@@ -159,6 +159,14 @@ def _steer_instance_with_input_images(
     if steered is None:
         common._cleanup_saved_input_images(steer_image_paths)
         return False
+    if isinstance(steered, codex_pool.PendingSteer):
+        try:
+            codex_pool._append_control_request(steered.instance, {"op": "steer_pending", "id": steered.request_id})
+        except OSError as exc:
+            raise _TurnRejectedError(HttpResponse(
+                "Delivery unconfirmed. Check the conversation before resending.\n\n" + prompt,
+                status=202, content_type="text/plain",
+            )) from exc
     # The duplicated files now belong to the worker's steering request. The
     # originals were saved for a possible fallback turn and are no longer used.
     common._cleanup_saved_input_images(input_image_paths)

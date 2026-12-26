@@ -54,10 +54,44 @@ from hitch.main.test.views_helpers import (
     _PNG_BYTES,
     _WEB_SEARCH_COOKIE,
     _WEBP_BYTES,
+    _basic_session_rollout_lines,
+    _make_rollout,
 )
 
 
 class SendMessageViewTests(TestCase):
+    def test_timeout_preserves_unconfirmed_steer_until_ack(self) -> None:
+        path = _make_rollout(self, _basic_session_rollout_lines("Start", "Done"))
+        SessionMetadata.objects.create(thread_id="deferred", codex_path=str(path))
+        with (
+            tempfile.TemporaryDirectory() as raw,
+            patch.object(caches, "_start_models_refresh_thread"),
+            patch.object(codex_pool, "_STEER_ACK_TIMEOUT_SECONDS", 0),
+            patch.object(codex_pool, "_pid_is_instance_worker", return_value=True),
+            patch("hitch.main.runtime.codex_pool.os.kill"),
+            patch.object(codex_pool, "_spawn_turn") as spawn,
+            patch("hitch.main.views.messages.reconciliation.reconcile_dead_for_thread"),
+        ):
+            worker = CodexInstance.objects.create(
+                thread_id="deferred", status=CodexInstance.STATUS_RUNNING, pid=1234,
+                events_path=str(Path(raw) / "events.jsonl"),
+            )
+            response = self.client.post(reverse("send_message", args=["deferred"]), {
+                "active_instance": str(worker.pk), "prompt": "Check <again>",
+            })
+            self.assertEqual(response.status_code, 302)
+            spawn.assert_not_called()
+            self.assertTrue(codex_pool.unconfirmed_steers(worker)[0]["queued"])
+            worker.status = CodexInstance.STATUS_COMPLETED
+            worker.save()
+            page = self.client.get(response.headers["Location"])
+            self.assertContains(page, "Delivery unconfirmed")
+            self.assertContains(page, "Check &lt;again&gt;")
+            request = json.loads(codex_pool.control_path_for(worker).read_text().splitlines()[0])
+            codex_pool._append_control_request(worker, {"op": "steer_ack", "id": request["id"], "delivered": True})
+            self.assertNotContains(self.client.get(response.headers["Location"]), "Delivery unconfirmed")
+
+
     @patch("hitch.main.views.common.Codex")
     @patch("hitch.main.runtime.codex_pool._spawn_turn")
     @patch("hitch.main.runtime.codex_pool.steer_instance", return_value=None)

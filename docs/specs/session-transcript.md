@@ -112,6 +112,11 @@ space used by repetitive reasoning, command, file-change, and web-search activit
   settings resolution, worker creation, and acceptance or rollback bookkeeping.
   A busy background claim defers delivery; startup claims permit only one launch
   attempt and cannot be reused after their lease ends.
+- `ST-steering-ack` Only the worker's positive acknowledgement confirms a
+  steering request. If the wait expires, show the submitted text as queued
+  without starting another turn. If the worker stops or rejects delivery,
+  show the unconfirmed message on the session page until the next turn and
+  remind the user to reattach any images when resending.
 - `ST-archive-writer-conflict`: If another Codex process holds the session's
   writer lease, archiving or unarchiving preserves local state and asks the user
   to close the session in that process and retry. AJAX requests return 409;

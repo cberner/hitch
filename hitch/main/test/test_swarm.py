@@ -133,6 +133,45 @@ class SwarmTests(TestCase):
         ])
         self.assertFalse(SwarmMessage.objects.filter(delivered_at=None).exists())
 
+    def test_unacknowledged_dm_waits_for_ack_or_worker_exit(self) -> None:
+        worker = CodexInstance.objects.get(thread_id="beta")
+        for body in ("delayed", "stopped"):
+            self.call("alpha", "dm", "send", session_id="beta", message=body)
+        with (
+            tempfile.TemporaryDirectory() as raw,
+            patch.object(codex_pool, "_pid_is_instance_worker", return_value=True),
+            patch("hitch.main.runtime.codex_pool.os.kill") as signal_worker,
+            patch.object(swarm_delivery, "_is_allowed_session_cwd", return_value=True),
+            patch.object(codex_pool, "_spawn_turn") as spawn,
+        ):
+            worker.status = CodexInstance.STATUS_RUNNING
+            worker.pid = 123
+            worker.events_path = str(Path(raw) / "events.jsonl")
+            worker.save()
+            for _ in range(3):
+                swarm_delivery.deliver_pending()
+            signal_worker.assert_called_once()
+            self.assertFalse(SwarmMessage.objects.filter(delivered_at__isnull=False).exists())
+            request = json.loads(codex_pool.control_path_for(worker).read_text())
+            ack = {"op": "steer_ack", "id": request["id"], "delivered": False}
+            codex_pool._append_control_request(worker, ack)
+            swarm_delivery.deliver_pending()
+            swarm_delivery.deliver_pending()
+            self.assertEqual(signal_worker.call_count, 2)
+            codex_pool._append_control_request(worker, {**ack, "delivered": True})
+            swarm_delivery.deliver_pending()
+            self.assertIsNotNone(SwarmMessage.objects.get(body="delayed").delivered_at)
+            swarm_delivery.deliver_pending()
+            self.assertEqual(signal_worker.call_count, 3)
+            self.assertIsNone(SwarmMessage.objects.get(body="stopped").delivered_at)
+            worker.status = CodexInstance.STATUS_COMPLETED
+            worker.save()
+            swarm_delivery.deliver_pending()
+            swarm_delivery.deliver_pending()
+            spawn.assert_called_once()
+            self.assertIn("stopped", spawn.call_args.kwargs["prompt"])
+            self.assertIsNotNone(SwarmMessage.objects.get(body="stopped").delivered_at)
+
     def test_idle_delivery_rechecks_project_and_uses_recipient_settings(self) -> None:
         self.call("alpha", "dm", "send", session_id="beta", message="Ready?")
         recipient = SessionMetadata.objects.filter(thread_id="beta")
