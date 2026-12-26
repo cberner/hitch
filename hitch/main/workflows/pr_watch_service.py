@@ -6,6 +6,7 @@ import hashlib
 import logging
 import threading
 import time
+from pathlib import Path
 from typing import Any
 
 from django.conf import settings
@@ -50,8 +51,10 @@ def poll_registered_prs() -> None:
             key = "pr-watch:" + hashlib.sha256(url.encode()).hexdigest()
             attempted = timezone.now()
             if rate_limit.claim(key, now=attempted):
+                # The full PR URL also works outside a checkout.
+                cwd = next((row.cwd for row in records if row.cwd and Path(row.cwd).is_dir()), ".")
                 observation = pr_watch.observe_pr(
-                    cwd=records[0].cwd,
+                    cwd=cwd,
                     url=url,
                     command_timeout_seconds=pr_watch._command_timeout_provider(
                         deadline=time.monotonic() + _OBSERVATION_SECONDS,

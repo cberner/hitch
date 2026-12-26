@@ -621,6 +621,17 @@ class PersistentPrWatchTests(TestCase):
         pr_watch_service.poll_registered_prs()
         observe.assert_called_once()
 
+        self._due()
+        self.record.cwd = "/tmp/missing-watch-checkout"
+        self.record.save(update_fields=["cwd"])
+        self.mock_allowed.side_effect = lambda cwd: cwd == other.cwd
+        observe.return_value = _observation(feedback="Another comment")
+        pr_watch_service.poll_registered_prs()
+        self.assertEqual(observe.call_count, 2)
+        self.assertEqual(observe.call_args.kwargs["cwd"], other.cwd)
+        self.assertEqual(spawn.call_count, 3)
+        self.assertEqual(spawn.call_args.kwargs["cwd"], other.cwd)
+
     @override_settings(HITCH_HOSTS=["local", "second"])
     def test_hosts_share_one_poll_and_deliver_locally(self) -> None:
         with override_settings(HITCH_HOST_ID="second"):
