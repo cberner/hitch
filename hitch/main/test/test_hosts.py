@@ -33,7 +33,7 @@ from hitch.main.runtime import (
 )
 from hitch.main.sessions import session_index, session_stage_refresh, token_usage, turn_startup
 from hitch.main.sessions.session_metadata_display import _session_row_for_metadata
-from hitch.main.test.support import _make_project, _seed_cookies
+from hitch.main.test.support import _make_model, _make_project, _seed_cookies
 from hitch.main.views import common
 from hitch.main.views import settings as settings_views
 from hitch.settings.hosts import host_tokens
@@ -237,6 +237,25 @@ class HostTests(TestCase):
         self.client.force_login(user)
         _seed_cookies(self.client, hitch_selected_project_id=str(self.project.pk))
         self.assertEqual(self.client.get("/sessions/new/").status_code, 503)
+
+    def test_usage_on_another_host_preserves_model_preferences(self) -> None:
+        user = get_user_model().objects.create_user("viewer")
+        saved = UserSettings.objects.create(user=user, model="remote-model", reasoning_effort="high")
+        _seed_cookies(self.client, hitch_model="remote-model", hitch_reasoning_effort="high")
+        with (
+            patch("hitch.main.caches._cached_models_data", return_value=[_make_model("local-model")]),
+            patch("hitch.main.caches._schedule_models_refresh"),
+            patch("hitch.main.caches._rate_limits_for_usage_context") as quota,
+            patch.object(common, "_usage_refresh_state", return_value={"usage_should_poll": False}),
+        ):
+            quota.return_value.refresh_pending = False
+            for viewer in (AnonymousUser(), user):
+                request = RequestFactory().get("/usage/refresh/?host=a")
+                request.COOKIES = {name: cookie.value for name, cookie in self.client.cookies.items()}
+                request.user = viewer
+                self.assertEqual(common._usage_context(request).cookie_updates, {})
+        saved.refresh_from_db()
+        self.assertEqual((saved.model, saved.reasoning_effort), ("remote-model", "high"))
 
     def test_forwarded_images_never_receive_event_stream_retries(self) -> None:
         slots = threading.BoundedSemaphore(1)
