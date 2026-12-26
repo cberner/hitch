@@ -17,6 +17,7 @@ from django.test import LiveServerTestCase, RequestFactory, TestCase, Transactio
 from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 
+from hitch.main import swarm
 from hitch.main.management.commands import hitch_daemon
 from hitch.main.models import ApprovalRequest, CodexInstance, Project, SessionMetadata, UserSettings
 from hitch.main.remote_db.base import RemoteConnection, RemoteCursor
@@ -346,6 +347,24 @@ class HostTests(TestCase):
         self.assertEqual(assigned.project_id, saved_project)
         self.remote.refresh_from_db()
         self.assertEqual(self.remote.cwd, "/work")
+
+    def test_imported_sessions_respect_discovery_visibility_before_indexing(self) -> None:
+        request = RequestFactory().get("/")
+        request.user = AnonymousUser()
+        active = [
+            SimpleNamespace(id="visible", cwd="/repo"),
+            SimpleNamespace(id="hidden", cwd="/repo", thread_source=SimpleNamespace(root="subagent")),
+        ]
+        archived = [SimpleNamespace(id="old", cwd="/repo")]
+        SessionMetadata.objects.create(thread_id="hidden", cwd="/repo")
+        with (
+            patch.object(app_server_pool, "borrow_codex"),
+            patch.object(common, "_all_threads", side_effect=[active, archived]),
+            patch.object(settings_views, "same_repo_or_worktree", return_value=True),
+        ):
+            settings_views._associate_existing_sessions_with_project(self.project, request)
+        self.assertTrue(SessionMetadata.objects.get(thread_id="old").codex_archived)
+        self.assertEqual(set(swarm.project_sessions().values_list("thread_id", flat=True)), {"visible", "remote"})
 
     def test_link_project_on_second_host(self) -> None:
         with (
