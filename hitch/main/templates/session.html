@@ -194,6 +194,21 @@
                 </div>
             </div>
             {% endif %}
+            {% for steer in unconfirmed_steers %}
+            <div class="entry" data-unconfirmed-steer>
+                <div class="message user pending" data-copyable-message>
+                    <div role="status">
+                        {% if steer.queued %}
+                        Queued at submission. Check the conversation for delivery before resending.
+                        {% else %}
+                        Delivery unconfirmed. Check the conversation before resending.
+                        {% endif %}
+                        {% if steer.images %}Reattach images if you resend.{% endif %}
+                    </div>
+                    <div class="body">{{ steer.prompt }}</div>
+                </div>
+            </div>
+            {% endfor %}
             {% if pending_user_prompt %}
             <div class="entry" data-pending-user>
                 <div class="entry-header">

@@ -28,6 +28,9 @@ contact individual sessions. Users can follow these conversations in Swarm.
 - `SWARM-delivery` saves each DM before queuing delivery to the recipient.
   A short header identifies the sending session by name and ID. Steer a
   running turn or start an idle turn using the recipient's settings.
+  Wait for a positive steering acknowledgement before marking a DM delivered.
+  Keep it queued during backoff and retry after rejection or worker exit
+  without resending an outstanding request to the same worker.
   Retry busy sessions in order. Never unarchive a session or deliver
   outside the original project.
 - `SWARM-tab` shows boards, DMs, and archives from visible projects,

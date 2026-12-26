@@ -40,10 +40,13 @@ def deliver_pending() -> None:
             with turn_startup.claim_or_active(thread_id, blocking=False) as target:
                 if target is None:
                     continue
-                message = pending.select_related("sender", "recipient").filter(pk=item["oldest"]).first()
+                message = pending.select_related(
+                    "sender", "recipient", "steer_instance",
+                ).filter(pk=item["oldest"]).first()
                 if message and _deliver(message, target):
                     message.delivered_at = timezone.now()
-                    message.save(update_fields=["delivered_at"])
+                    message.steer_instance = None
+                    message.save(update_fields=["delivered_at", "steer_instance"])
         except Exception:
             logger.exception("Will retry Swarm delivery to %s", thread_id)
 
@@ -51,13 +54,22 @@ def deliver_pending() -> None:
 def _deliver(message: SwarmMessage, target: turn_startup.TurnStartup | CodexInstance) -> bool:
     recipient = message.recipient
     assert recipient is not None
+    if message.steer_instance is not None:
+        delivered = codex_pool.dm_steer_status(message.steer_instance, message.pk)
+        if delivered is not False:
+            return delivered is True
     prompt = f"[Swarm DM from session {message.sender_name} ({message.sender.thread_id})]\n\n{message.body}"
     if isinstance(target, CodexInstance):
         if target.status != CodexInstance.STATUS_RUNNING or target.interrupt_requested_at is not None:
             return False
-        return codex_pool.steer_instance(
-            target.pk, expected_thread_id=recipient.thread_id, prompt=prompt,
-        ) is not None
+        # Persist the destination first so a scheduler restart can find a late ack.
+        if message.steer_instance_id != target.pk:
+            message.steer_instance = target
+            message.save(update_fields=["steer_instance"])
+        result = codex_pool.steer_instance(
+            target.pk, expected_thread_id=recipient.thread_id, prompt=prompt, dm_id=message.pk,
+        )
+        return result is not None and not isinstance(result, codex_pool.PendingSteer)
 
     previous = codex_pool.latest_for_thread(recipient.thread_id)
     if previous is None or not _is_allowed_session_cwd(recipient.cwd):

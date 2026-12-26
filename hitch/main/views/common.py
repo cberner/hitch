@@ -888,6 +888,7 @@ def _render_session_detail(
             ),
             "display_title": _display_title(thread),
             "instruction_instance": instruction_instance,
+            "unconfirmed_steers": codex_pool.unconfirmed_steers(instruction_instance),
             "mcp_approval_history": mcp_approval_history(session_id),
             "pending_mcp_approvals": pending_mcp_approvals(session_id),
             "name_value": name_value,
