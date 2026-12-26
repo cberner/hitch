@@ -4,6 +4,9 @@ from hitch.main.sessions.pr_prompts import PR_PUBLISH_PROMPT
 from hitch.main.sessions.review_prompts import REVIEW_PROMPT
 
 DEFAULT_HITCH_EXTRA_INSTRUCTIONS = (
+    "Within the first two minutes of a new task, use `hitch.session` with "
+    "`action=rename` to name the session in a few descriptive words. "
+    "Keep user-chosen titles.\n\n"
     "Ask concise questions to resolve meaningful ambiguity, learn preferences, "
     "and check direction during longer tasks. Follow the active Codex mode's "
     "guidance on when and how to ask. For optional questions, prefer "

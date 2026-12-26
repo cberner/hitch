@@ -14,6 +14,9 @@ setting, separately from personal/project instructions and user messages.
   switching modes and request the runtime's preset for that mode. After plan
   approval, the Default instructions supersede the previous Plan instructions.
   Keep Hitch guidance in the separate developer instructions.
+- `HI-session-name` Default guidance asks Codex to use `hitch.session` with
+  `action=rename` within the first two minutes of a new task. Describe the
+  task in a few words and preserve any title the user chose.
 - `HI-questions`: Default Hitch guidance encourages concise questions that
   resolve meaningful ambiguity, learn preferences, and check direction during
   longer tasks. Follow the active Codex mode's guidance on when and how to
