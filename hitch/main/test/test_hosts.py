@@ -330,6 +330,7 @@ class HostTests(TestCase):
             settings_views._associate_existing_sessions_with_project(self.project, request)
         self.assertEqual(match.call_count, 100)
         SessionMetadata.objects.create(thread_id="0", cwd="/old")
+        assigned = SessionMetadata.objects.create(thread_id="1", cwd="/old", project=_make_project("Other", "/other"))
         threads[-1].id = "remote"
         with (
             patch.object(app_server_pool, "borrow_codex"),
@@ -339,7 +340,10 @@ class HostTests(TestCase):
         ):
             settings_views._associate_existing_sessions_with_project(self.project, request)
         self.assertLessEqual(len(queries), 10)
-        self.assertEqual(SessionMetadata.objects.filter(project=self.project, cwd="/other").count(), 99)
+        self.assertEqual(SessionMetadata.objects.filter(project=self.project, cwd="/other").count(), 98)
+        saved_project = assigned.project_id
+        assigned.refresh_from_db()
+        self.assertEqual(assigned.project_id, saved_project)
         self.remote.refresh_from_db()
         self.assertEqual(self.remote.cwd, "/work")
 

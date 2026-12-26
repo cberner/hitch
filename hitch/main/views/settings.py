@@ -135,7 +135,7 @@ def _associate_existing_sessions_with_project(project: Project, request: HttpReq
     for batch in batched(matches, 100, strict=False):
         with transaction.atomic():
             existing = SessionMetadata.all_hosts.only(
-                "thread_id", "host_id", "project_cleared",
+                "thread_id", "host_id", "project_id", "project_cleared",
             ).in_bulk(batch, field_name="thread_id")
             new_rows = []
             updates = []
@@ -143,7 +143,7 @@ def _associate_existing_sessions_with_project(project: Project, request: HttpReq
                 row = existing.get(thread_id)
                 if row is None:
                     new_rows.append(SessionMetadata(thread_id=thread_id, cwd=matches[thread_id], project=project))
-                elif row.host_id == checkout.host_id and not row.project_cleared:
+                elif row.host_id == checkout.host_id and row.project_id is None and not row.project_cleared:
                     row.cwd = matches[thread_id]
                     row.project = project
                     row.updated_at = timezone.now()
