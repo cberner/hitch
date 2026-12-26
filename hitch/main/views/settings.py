@@ -30,6 +30,7 @@ from hitch.main.models import (
 )
 from hitch.main.repos import same_repo_or_worktree
 from hitch.main.runtime import app_server_pool, systemd_isolation
+from hitch.main.sessions import session_index
 from hitch.main.sessions.hitch_instructions import DEFAULT_HITCH_EXTRA_INSTRUCTIONS
 from hitch.main.sessions.project_visibility import (
     _metadata_by_thread_id as _metadata_by_thread_id,
@@ -111,8 +112,9 @@ def _associate_existing_sessions_with_project(project: Project, request: HttpReq
             common.Codex, enable_memories=settings.enable_memories
         ) as codex:
             threads = common._all_threads(codex)
+            archived_threads = []
             try:
-                threads.extend(common._all_threads(codex, archived=True))
+                archived_threads = common._all_threads(codex, archived=True)
             except CodexError:
                 common.logger.warning("failed to list archived sessions while creating project")
     except CodexError:
@@ -121,35 +123,51 @@ def _associate_existing_sessions_with_project(project: Project, request: HttpReq
     checkout = project.local_checkout
     if checkout is None:
         return
-    matches: dict[str, str] = {}
-    for thread in threads:
+    matches: dict[str, tuple[str, bool, str]] = {}
+    archived_ids = {getattr(thread, "id", None) for thread in archived_threads}
+    for thread in [*threads, *archived_threads]:
         thread_id = getattr(thread, "id", None)
         if not isinstance(thread_id, str) or not thread_id or thread_id in matches:
             continue
         cwd = common._thread_cwd(thread)
         if not cwd or not same_repo_or_worktree(cwd, checkout.repo_path, checkout.git_common_dir):
             continue
-        matches[thread_id] = cwd
+        matches[thread_id] = (
+            cwd, thread_id in archived_ids or session_index._thread_is_archived(thread),
+            session_index._metadata_value(getattr(thread, "thread_source", None)),
+        )
 
     # Keep the shared SQLite writer free during discovery and between batches.
     for batch in batched(matches, 100, strict=False):
         with transaction.atomic():
             existing = SessionMetadata.all_hosts.only(
                 "thread_id", "host_id", "project_id", "project_cleared",
+                "codex_archived", "codex_archived_at", "codex_thread_source",
             ).in_bulk(batch, field_name="thread_id")
             new_rows = []
             updates = []
             for thread_id in batch:
                 row = existing.get(thread_id)
+                if row and (row.host_id != checkout.host_id or row.project_id is not None or row.project_cleared):
+                    continue
                 if row is None:
-                    new_rows.append(SessionMetadata(thread_id=thread_id, cwd=matches[thread_id], project=project))
-                elif row.host_id == checkout.host_id and row.project_id is None and not row.project_cleared:
-                    row.cwd = matches[thread_id]
-                    row.project = project
-                    row.updated_at = timezone.now()
+                    row = SessionMetadata(thread_id=thread_id)
+                    new_rows.append(row)
+                else:
                     updates.append(row)
+                cwd, archived, source = matches[thread_id]
+                row.cwd = cwd
+                row.project = project
+                row.updated_at = timezone.now()
+                if archived:
+                    row.codex_archived = True
+                    row.codex_archived_at = row.codex_archived_at or row.updated_at
+                if source:
+                    row.codex_thread_source = source
             SessionMetadata.objects.bulk_create(new_rows)
-            SessionMetadata.objects.bulk_update(updates, ["cwd", "project", "updated_at"])
+            SessionMetadata.objects.bulk_update(updates, [
+                "cwd", "project", "updated_at", "codex_archived", "codex_archived_at", "codex_thread_source",
+            ])
 
 
 def _matching_project_exists(
