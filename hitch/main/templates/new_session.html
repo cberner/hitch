@@ -352,6 +352,9 @@
                     <label for="new-session-cwd">Repository</label>
                     {% if repos %}
                     <select id="new-session-cwd" name="cwd" required data-new-session-repo>
+                        {% if require_repo_selection %}
+                        <option value="" selected disabled>Choose a repository on this host</option>
+                        {% endif %}
                         {% for repo in repos %}
                         <option value="{{ repo }}"{% if repo == current_repo %} selected{% endif %}>{{ repo }}</option>
                         {% endfor %}
