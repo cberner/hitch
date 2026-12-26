@@ -333,6 +333,9 @@ def _stored_settings_with_local_defaults(request: HttpRequest) -> SettingsValues
 def _resolved_settings(request: HttpRequest, models_data: list[Any]) -> ResolvedSettings:
     """Reconcile provider settings and persist authoritative corrections."""
     result = _reconciled_settings(request, models_data)
+    if django_settings.HITCH_HOSTS:
+        # One host's catalog cannot invalidate shared model preferences.
+        return ResolvedSettings(values=result.values, cookie_updates={})
     user = _authenticated_user(request)
     if user is not None:
         _save_user_settings(user, result.values)
