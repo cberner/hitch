@@ -128,7 +128,7 @@ def _deliver_terminal(record: SessionPullRequest) -> None:
         newer = CodexInstance.objects.filter(
             thread_id=record.thread_id,
             pk__gt=record.state.get(pr_tracking.WATCH_TERMINAL_INSTANCE_STATE_KEY, registration.owner_instance_id),
-        ).exclude(agent_kind=agent_tasks.PR_WATCH_AGENT_KIND).order_by("-pk").first()
+        ).exclude(agent_kind__in=agent_tasks.BACKGROUND_AGENT_KINDS).order_by("-pk").first()
         if newer is not None:
             pr_tracking.supersede_pr_after_turn(newer)
             return

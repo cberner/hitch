@@ -153,6 +153,7 @@ class SwarmTests(TestCase):
         spawn.assert_called_once()
         worker = CodexInstance.objects.get(pk=spawn.call_args.kwargs["instance_id"])
         self.assertEqual(worker.thread_id, "beta")
+        self.assertEqual(worker.agent_kind, "swarm_dm")
         self.assertEqual(worker.model, "beta")
         self.assertEqual(worker.approval_mode, "deny_all")
         self.assertEqual(worker.sandbox_policy, "workspaceWrite")

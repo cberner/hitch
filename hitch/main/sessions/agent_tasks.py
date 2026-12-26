@@ -10,6 +10,8 @@ from hitch.main.sessions.review_prompts import REVIEW_PROMPT
 REVIEW_AGENT_KIND = "review_guidance"
 PR_PUBLISH_AGENT_KIND = "pr_publish"
 PR_WATCH_AGENT_KIND = "pr_watch"
+SWARM_DM_AGENT_KIND = "swarm_dm"
+BACKGROUND_AGENT_KINDS = frozenset({PR_WATCH_AGENT_KIND, SWARM_DM_AGENT_KIND})
 PR_AGENT_KINDS = frozenset({PR_PUBLISH_AGENT_KIND, PR_WATCH_AGENT_KIND})
 
 _PR_WATCH_PROMPT_PREFIX = "Drive the follow-up for this pull request:"

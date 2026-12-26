@@ -28,6 +28,7 @@ from hitch.main.repos import (
 )
 from hitch.main.sessions import lifecycle
 from hitch.main.sessions.agent_tasks import (
+    BACKGROUND_AGENT_KINDS,
     PR_AGENT_KINDS,
     PR_PUBLISH_AGENT_KIND,
     PR_WATCH_AGENT_KIND,
@@ -474,7 +475,7 @@ def _pr_gate_status_label(status: str) -> str:
 def supersede_pr_after_turn(instance: CodexInstance) -> None:
     """Retire stale PR UI state after unrelated visible session activity."""
     if (
-        instance.agent_kind == PR_WATCH_AGENT_KIND
+        instance.agent_kind in BACKGROUND_AGENT_KINDS
         or not isinstance(instance.pk, int)
     ):
         return

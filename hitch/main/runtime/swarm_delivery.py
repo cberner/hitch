@@ -8,7 +8,7 @@ from django.utils import timezone
 
 from hitch.main.models import CodexInstance, SwarmMessage, current_host
 from hitch.main.runtime import codex_pool, server_lifecycle
-from hitch.main.sessions import turn_startup
+from hitch.main.sessions import agent_tasks, turn_startup
 from hitch.main.sessions.execution_settings import PreviousTurnApproval
 from hitch.main.sessions.session_settings import _is_allowed_session_cwd
 
@@ -63,6 +63,7 @@ def _deliver(message: SwarmMessage, target: turn_startup.TurnStartup | CodexInst
     if previous is None or not _is_allowed_session_cwd(recipient.cwd):
         return False
     target.spawn(
+        agent_kind=agent_tasks.SWARM_DM_AGENT_KIND,
         approval=PreviousTurnApproval(previous.pk, previous.approval_mode),
         cwd=recipient.cwd,
         prompt=prompt,

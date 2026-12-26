@@ -416,6 +416,19 @@ class PersistentPrWatchTests(TestCase):
         observe.assert_called_once()
 
     @patch("hitch.main.runtime.codex_pool._spawn_turn")
+    def test_swarm_turn_preserves_pending_terminal_notification(self, spawn: MagicMock) -> None:
+        terminal = pr_watch._result_from_observation("terminal", _observation({"state": "merged", "merged": True}))
+        pr_tracking.record_pr_watch_result(self.registration, terminal, delivered=False)
+        dm = CodexInstance.objects.create(
+            thread_id=self.owner.thread_id, cwd=self.owner.cwd, pid=0,
+            status=CodexInstance.STATUS_COMPLETED, agent_kind=agent_tasks.SWARM_DM_AGENT_KIND,
+        )
+        pr_tracking.supersede_pr_after_turn(dm)
+        pr_watch_service._deliver_terminal(self.record)
+        spawn.assert_called_once()
+        self.assertEqual(spawn.call_args.kwargs["agent_kind"], agent_tasks.PR_WATCH_AGENT_KIND)
+
+    @patch("hitch.main.runtime.codex_pool._spawn_turn")
     def test_completed_turn_cancels_terminal_before_its_completion_hook(self, spawn: MagicMock) -> None:
         preceding = CodexInstance.objects.create(
             thread_id=self.owner.thread_id, cwd=self.owner.cwd, pid=0,
