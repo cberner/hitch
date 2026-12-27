@@ -76,9 +76,13 @@ class SessionAssetTests(SimpleTestCase):
                     page.locator("main").evaluate("el => el.getBoundingClientRect().top"), header_bottom
                 )
                 page.add_script_tag(content=script)
-                bottom = "window.scrollY + window.innerHeight >= document.scrollingElement.scrollHeight - 1"
+                bottom = """() => {
+                    const main = document.querySelector("main");
+                    return main.scrollTop > 0 && main.scrollTop + main.clientHeight >= main.scrollHeight - 1;
+                }"""
                 page.wait_for_function(bottom)
-                self.assertEqual(topbar.evaluate("el => getComputedStyle(el).position"), "fixed")
+                self.assertEqual(page.evaluate("window.scrollY"), 0)
+                self.assertTrue(page.evaluate("document.scrollingElement.scrollHeight <= window.innerHeight"))
                 self.assertGreaterEqual(
                     page.locator(".task-plan").evaluate("el => el.getBoundingClientRect().top"), header_bottom
                 )
@@ -86,15 +90,18 @@ class SessionAssetTests(SimpleTestCase):
                 page.touchscreen.tap(32, 28)
                 self.assertTrue(page.locator("[data-nav-menu-panel]").is_visible())
                 page.touchscreen.tap(32, 28)
-                # Let the initial scroll event reach the follow-latest handler.
-                page.evaluate("() => new Promise(requestAnimationFrame)")
-                page.evaluate("window.scrollTo(0, 0)")
+                page.set_viewport_size({"width": 390, "height": 700})
+                page.wait_for_function(bottom)
+                page.locator("main").evaluate("el => el.scrollTo(0, 0)")
                 page.wait_for_function("!!window.finishHistory")
                 page.get_by_text("Latest").click()
                 page.evaluate("window.finishHistory()")
                 page.get_by_text("Older").wait_for()
                 page.wait_for_function(bottom)
                 self.assertTrue(page.locator("[data-jump-latest]").is_hidden())
+                self.assertEqual(page.evaluate("window.scrollY"), 0)
                 self.assertEqual(topbar.evaluate("el => el.getBoundingClientRect().top"), 0)
+                page.touchscreen.tap(32, 28)
+                self.assertTrue(page.locator("[data-nav-menu-panel]").is_visible())
             finally:
                 browser.close()

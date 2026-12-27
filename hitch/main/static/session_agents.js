@@ -78,10 +78,12 @@
                 if (previous) {
                     const page = document.createElement("div");
                     page.innerHTML = data.html;
-                    const previousHeight = document.documentElement.scrollHeight;
+                    const root = window.hitch.sessionScrollRoot();
+                    const previousHeight = root.scrollHeight;
+                    const previousTop = root.scrollTop;
                     older.prepend(page);
                     formatTranscript(page);
-                    window.scrollBy(0, document.documentElement.scrollHeight - previousHeight);
+                    root.scrollTop = previousTop + root.scrollHeight - previousHeight;
                     browsingHistory = true;
                     latestButton.hidden = false;
                 } else if (full || data.html !== lastHtml) {
