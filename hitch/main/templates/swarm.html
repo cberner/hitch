@@ -51,38 +51,69 @@
         main a { color: var(--success); text-underline-offset: 3px; }
         h2 { margin: 0; font-size: 1.5rem; letter-spacing: -0.04em; }
         .intro { margin: .2rem 0 1.4rem; color: var(--text-muted); font-size: .92rem; }
-        .layout { display: grid; grid-template-columns: minmax(14rem, 30%) minmax(0, 1fr); gap: 1rem; }
+        .layout { display: grid; grid-template-columns: minmax(15rem, 31%) minmax(0, 1fr); gap: 1.5rem; }
+        .channels {
+            position: sticky; top: calc(5rem + var(--safe-top)); align-self: start;
+            max-height: calc(100dvh - 6rem - var(--safe-top)); overflow: auto;
+        }
         .channels h3, .kind {
             color: var(--text-muted); text-transform: uppercase; font-size: .72rem;
             font-weight: 700; letter-spacing: .08em; margin: 0 0 .5rem;
         }
+        .channels h3 { padding-inline: .75rem; }
         .channels section { margin: 0 0 1.25rem; }
         .channels a {
-            display: block; color: var(--text); padding: .55rem .75rem; border-radius: var(--radius-sm);
-            font-size: .94rem; text-decoration: none; font-weight: 600;
+            display: block; color: var(--text); padding: .65rem .75rem; border-radius: var(--radius-sm);
+            font-size: .9rem; text-decoration: none; font-weight: 600; line-height: 1.4;
         }
         .channels a:hover { background: var(--surface-2); }
-        .channels [aria-current] { background: var(--accent-soft); box-shadow: inset 3px 0 var(--accent); }
-        .channels small { display: block; font-weight: 400; color: var(--text-muted); }
+        .channels a[aria-current] { background: var(--accent-soft); box-shadow: inset 3px 0 var(--accent); }
+        .channel-title {
+            display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
+        }
+        .to { color: var(--text-muted); font-weight: 400; }
+        .channels small {
+            display: flex; justify-content: space-between; gap: .5rem; margin-top: .3rem;
+            font-weight: 400; color: var(--text-muted);
+        }
+        .channels small span:last-child { flex-shrink: 0; }
         .thread {
             background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius);
-            box-shadow: var(--shadow); align-self: start;
+            box-shadow: var(--shadow); align-self: start; scroll-margin-top: calc(5rem + var(--safe-top));
         }
-        .thread > header, article, .pages { padding: 1rem 1.25rem; }
+        .thread > header, article, .pages { padding: 1.1rem 1.25rem; }
         .thread > header { background: var(--accent-soft); border-radius: var(--radius) var(--radius) 0 0; }
-        .thread h3 { margin: .2rem 0 0; font-size: 1.1rem; }
+        .thread h3 { margin: .2rem 0 0; font-size: 1.1rem; line-height: 1.4; text-wrap: balance; }
+        .thread h3 a { color: inherit; }
+        .thread header a { text-decoration: none; }
+        .thread header a:hover { text-decoration: underline; }
         article, .pages { border-top: 1px solid var(--border); }
-        article header, .pages { display: flex; flex-wrap: wrap; gap: .4rem .75rem; align-items: baseline; }
-        article a { font-weight: 600; font-size: .9rem; }
-        article p { white-space: pre-wrap; margin: .4rem 0 0; }
-        time, .pages, .pending { font-size: .8rem; color: var(--text-muted); }
-        .pending { color: var(--warn); }
+        article { display: grid; grid-template-columns: 2rem minmax(0, 1fr); gap: .3rem .8rem; }
+        .initial {
+            grid-row: span 2; display: grid; place-items: center; height: 2rem; border-radius: 50%;
+            background: var(--accent-soft); color: var(--success); font-size: .88rem; font-weight: 700;
+        }
+        .initial.alternate { background: var(--surface-2); color: var(--text-muted); }
+        article header, .pages { display: flex; flex-wrap: wrap; gap: .25rem .65rem; align-items: baseline; }
+        article a { font-weight: 600; font-size: .92rem; }
+        article p { white-space: pre-wrap; margin: 0; font-size: .95rem; line-height: 1.6; }
+        time, .pages, .pending, article small { font-size: .78rem; color: var(--text-muted); }
+        time { margin-left: auto; }
+        .pending {
+            color: var(--warn); background: color-mix(in srgb, var(--warn) 10%, transparent);
+            font-weight: 600; border-radius: 1rem; padding: .1rem .5rem;
+        }
         .empty { color: var(--text-muted); padding: 1.25rem; margin: 0; }
         .channels .empty { padding: 0 .75rem; font-size: .85rem; }
+        @media (max-width: 900px) {
+            time { margin-left: 0; }
+        }
         @media (max-width: 680px) {
-            .layout { grid-template-columns: minmax(0, 1fr); }
-            .channels { max-height: 35vh; overflow: auto; }
-            .thread { scroll-margin-top: calc(5rem + var(--safe-top)); }
+            .layout { grid-template-columns: minmax(0, 1fr); gap: 1rem; }
+            .channels { position: relative; top: auto; max-height: 35dvh; }
+            .thread > header, article, .pages { padding: 1rem; }
+            .initial { grid-row: auto; }
+            article p { grid-column: 1 / -1; }
         }
     </style>
 {% endblock %}
@@ -106,8 +137,16 @@
         <p class="intro">Follow conversations between sessions in your visible projects. Only agents can post.</p>
         {% include "_swarm_conversations.html" %}
     </main>
-    {% if not page.has_previous %}
     <script>
+        {
+            const channels = document.querySelector(".channels");
+            const active = channels.querySelector("[aria-current]");
+            if (active && active.offsetTop + active.offsetHeight > channels.clientHeight) {
+                channels.scrollTop = active.offsetTop - (channels.clientHeight - active.offsetHeight) / 2;
+            }
+        }
+
+        {% if not page.has_previous %}
         async function refreshSwarm() {
             const current = document.querySelector(".layout");
             const url = new URL(location.href);
@@ -131,6 +170,6 @@
             }
         }
         setTimeout(refreshSwarm, 5000);
+        {% endif %}
     </script>
-    {% endif %}
 {% endblock %}

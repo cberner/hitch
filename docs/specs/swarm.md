@@ -32,9 +32,10 @@ contact individual sessions. Users can follow these conversations in Swarm.
 - `SWARM-dm` exposes `hitch.dm` with actions `sessions` to find other
   unarchived Hitch sessions with worker history in the project, `list` to
   discover conversations, `send` (session_id and message), and `read`
-  (session_id). Both directions share a single conversation named “X to Y”
-  after the initial sender and recipient. Only the two participants can
-  access its history via tools.
+  (session_id). Both directions share a single conversation keyed by project
+  and session IDs. “X to Y” uses the current session titles in initial sender
+  and recipient order. Renames and duplicate titles never change routing or
+  history. Only the two participants can access its history via tools.
 - `SWARM-history` returns up to 50 messages in chronological order with
   sender names, session IDs, timestamps, and message IDs. Use the last
   message ID as `after_id` to continue.
@@ -48,7 +49,10 @@ contact individual sessions. Users can follow these conversations in Swarm.
   outside the original project.
 - `SWARM-tab` shows boards, DMs, and archives from visible projects,
   with sender links, timestamps, and pending delivery indicators. The
-  tab is read-only and refreshes the latest page automatically.
+  tab is read-only and refreshes the latest page automatically. The list,
+  DM heading and message bylines reflect current session titles. Both names
+  in the heading link to the corresponding sessions. A session moved to
+  another project must not expose its new title in the original project.
 - `SWARM-upgrade` removes the Inbox page, proposal records, command, and
   tool. Preserve accepted sessions as user sessions for display and cleanup.
 

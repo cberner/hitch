@@ -427,7 +427,7 @@ def usage_refresh(request: HttpRequest) -> HttpResponse:
 def swarm(request: HttpRequest) -> HttpResponse:
     settings = _stored_settings(request)
     visibility = _session_project_visibility_for_settings(settings, list(Project.objects.all()))
-    boards = SwarmBoard.objects.select_related("project").annotate(
+    boards = SwarmBoard.with_participants().select_related("project").annotate(
         latest=Max("messages__created_at"), total=Count("messages"),
     ).order_by("-latest", "-pk")
     if visibility.project_ids is not None:

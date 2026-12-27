@@ -47,7 +47,7 @@ def _validate(args: dict[str, Any]) -> None:
 
 
 def _summary(row: SessionMetadata) -> dict[str, str]:
-    return {"session_id": row.thread_id, "host": row.host_id, "name": swarm.session_name(row)}
+    return {"session_id": row.thread_id, "host": row.host_id, "name": row.display_name}
 
 
 def _conversation(row: SessionMetadata, args: dict[str, Any]) -> dict[str, Any]:

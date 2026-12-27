@@ -12,6 +12,7 @@ from hitch.main.management.commands import codex_worker
 from hitch.main.models import CodexInstance, Project, SessionMetadata, SwarmMessage
 from hitch.main.runtime import codex_pool, swarm_delivery
 from hitch.main.runtime.codex_tools import ToolContext, handle_dynamic_tool_call, registered_dynamic_tool_specs
+from hitch.main.sessions.session_index import update_cached_name
 from hitch.main.test.support import _seed_cookies
 
 
@@ -218,6 +219,27 @@ class SwarmTests(TestCase):
         self.call("gamma", "message_board", "read", board_id=first["board_id"], ok=False)
         self.call("alpha", "message_board", "subscribe", board_id=first["board_id"], ok=False)
 
+    def test_dm_titles_follow_renames_without_changing_the_pair(self) -> None:
+        dm = self.call("beta", "dm", "send", session_id="alpha", message="hello")
+        self.assertEqual(dm["name"], "Beta to Alpha")
+        update_cached_name("beta", "Gamma")
+        update_cached_name("alpha", "New recipient")
+        reply = self.call("alpha", "dm", "send", session_id="beta", message="hi")
+        self.assertEqual(reply["board_id"], dm["board_id"])
+        self.assertEqual(reply["name"], "Gamma to New recipient")
+        other = self.call("gamma", "dm", "send", session_id="alpha", message="separate")
+        self.assertEqual(other["name"], reply["name"])
+        self.assertNotEqual(other["board_id"], dm["board_id"])
+        listed = self.call("alpha", "dm", "list")["conversations"]
+        self.assertEqual([(row["session_id"], row["name"]) for row in listed], [
+            ("gamma", "Gamma to New recipient"), ("beta", "Gamma to New recipient"),
+        ])
+        history = self.call("alpha", "dm", "read", session_id="beta")
+        self.assertEqual(history["name"], reply["name"])
+        self.assertEqual([row["message"] for row in history["messages"]], ["hello", "hi"])
+        SessionMetadata.objects.filter(thread_id="beta").update(project=self.other, codex_name="Private")
+        self.assertNotIn("Private", self.call("alpha", "dm", "read", session_id="beta")["name"])
+
     def test_cross_host_swarm_uses_recipient_daemon(self) -> None:
         SessionMetadata.objects.filter(thread_id="beta").update(host_id="other")
         CodexInstance.objects.filter(thread_id="beta").update(host_id="other", status="running")
@@ -335,12 +357,19 @@ class SwarmTests(TestCase):
         dm = self.call("alpha", "dm", "send", session_id="beta", message="<script>bad()</script>")
         _seed_cookies(self.client, hitch_selected_project_id=str(self.project.pk))
         response = self.client.get(url, {"board": dm["board_id"]})
-        for text in ("Announcements", "Alpha to Beta", "Queued", "&lt;script&gt;", "/sessions/alpha/"):
+        for text in ("Announcements", "Queued", "&lt;script&gt;", "/sessions/alpha/", "/sessions/beta/"):
             self.assertContains(response, text)
         self.assertNotContains(response, "Hidden")
         self.assertEqual(self.client.get(url, {"board": hidden["board_id"]}).status_code, 404)
         self.call("beta", "dm", "send", session_id="alpha", message="Reply")
+        update_cached_name("alpha", "Build & test")
+        SessionMetadata.objects.filter(thread_id="beta").update(codex_name="", codex_display_title="Review")
         fragment = self.client.get(url, {"board": dm["board_id"], "fragment": "1"})
+        self.assertNotContains(fragment, "Alpha")
+        self.assertNotContains(fragment, "Beta")
+        for thread, title in (("alpha", "Build &amp; test"), ("beta", "Review")):
+            self.assertContains(fragment, f'<span class="channel-title" title="{title}">')
+            self.assertContains(fragment, f'href="/sessions/{thread}/" title="{thread}">{title}</a>', count=2)
         self.assertNotContains(fragment, "<html")
         self.assertContains(fragment, "Reply")
         self.assertLess(fragment.content.index(b"bad()"), fragment.content.index(b"Reply"))
