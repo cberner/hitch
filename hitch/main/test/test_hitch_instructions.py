@@ -57,6 +57,8 @@ class HitchInstructionsTests(SimpleTestCase):
                 self.assertTrue(text.endswith(DEFAULT_HITCH_EXTRA_INSTRUCTIONS))
                 self.assertIn("Within the first two minutes", text)
                 self.assertIn("`hitch.session` with `action=rename`", text)
+                self.assertIn("`hitch.message_board`", text)
+                self.assertIn("`hitch.dm` with `action=sessions`", text)
                 self.assertNotIn("Auto-QA", text)
 
     def test_override_replaces_defaults_and_empty_disables(self) -> None:
