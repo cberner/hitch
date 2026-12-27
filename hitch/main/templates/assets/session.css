@@ -59,6 +59,25 @@
             padding: 0.6rem 0.85rem;
             min-height: 48px;
         }
+        @media (max-width: 640px), (pointer: coarse) {
+            /* Keep navigation independent of the initial jump to the latest message. */
+            html.js {
+                --session-topbar-height: calc(var(--safe-top) + max(48px, 3.625rem));
+                scroll-padding-top: var(--session-topbar-height);
+            }
+            .js body { padding-top: var(--session-topbar-height); }
+            .js .topbar {
+                position: fixed;
+                inset-inline: 0;
+                height: var(--session-topbar-height);
+            }
+            .js .topbar-inner {
+                height: 100%;
+                min-height: 0;
+                padding-block: 0;
+            }
+            .js .task-plan { top: var(--session-topbar-height); }
+        }
         {% include "_primary_nav_styles.html" %}
         .topbar-title {
             flex: 1;

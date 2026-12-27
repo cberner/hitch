@@ -1,5 +1,6 @@
 from unittest.mock import patch
 
+from django.template.loader import render_to_string
 from django.test import SimpleTestCase
 from django.urls import reverse
 
@@ -37,16 +38,19 @@ class SessionAssetTests(SimpleTestCase):
         from playwright.sync_api import sync_playwright
 
         script = self.client.get(reverse("session_asset", args=["session.js"])).content.decode()
+        styles = self.client.get(reverse("session_asset", args=["session.css"])).content.decode()
         with sync_playwright() as playwright:
             try:
                 browser = playwright.chromium.launch(headless=True)
             except PlaywrightError as exc:
                 self.skipTest(f"playwright browser unavailable: {exc}")
             try:
-                page = browser.new_page()
+                page = browser.new_page(viewport={"width": 390, "height": 844}, is_mobile=True, has_touch=True)
                 page.set_default_timeout(3000)
                 page.set_content("""
                     <!doctype html>
+                    <html class="js">
+                    <meta name="viewport" content="width=device-width, initial-scale=1">
                     <script>
                         window.hitch = {};
                         window.EventSource = class { addEventListener() {} };
@@ -55,17 +59,33 @@ class SessionAssetTests(SimpleTestCase):
                                 '<div data-history-page><p style="height: 500px">Older</p></div>'});
                         });
                     </script>
+                    <header class="topbar"><div class="topbar-inner"><!-- nav --></div></header>
                     <main data-session-main data-stream-url="/events">
+                        <aside class="task-plan">Current task</aside>
                         <span data-live-status></span>
                         <button data-history-loader data-next-url="/earlier">Earlier</button>
                         <div style="height: 3000px">Recent</div>
                         <div data-live-root></div>
                     </main>
                     <button style="position: fixed; bottom: 10px" data-jump-latest hidden>Latest</button>
-                """)
+                """.replace("<!-- nav -->", render_to_string("_primary_nav.html")))
+                page.add_style_tag(content=styles)
+                topbar = page.locator(".topbar")
+                header_bottom = topbar.evaluate("el => el.getBoundingClientRect().bottom")
+                self.assertGreaterEqual(
+                    page.locator("main").evaluate("el => el.getBoundingClientRect().top"), header_bottom
+                )
                 page.add_script_tag(content=script)
                 bottom = "window.scrollY + window.innerHeight >= document.scrollingElement.scrollHeight - 1"
                 page.wait_for_function(bottom)
+                self.assertEqual(topbar.evaluate("el => getComputedStyle(el).position"), "fixed")
+                self.assertGreaterEqual(
+                    page.locator(".task-plan").evaluate("el => el.getBoundingClientRect().top"), header_bottom
+                )
+                # Tap without letting Playwright scroll the menu into view.
+                page.touchscreen.tap(32, 28)
+                self.assertTrue(page.locator("[data-nav-menu-panel]").is_visible())
+                page.touchscreen.tap(32, 28)
                 # Let the initial scroll event reach the follow-latest handler.
                 page.evaluate("() => new Promise(requestAnimationFrame)")
                 page.evaluate("window.scrollTo(0, 0)")
@@ -75,5 +95,6 @@ class SessionAssetTests(SimpleTestCase):
                 page.get_by_text("Older").wait_for()
                 page.wait_for_function(bottom)
                 self.assertTrue(page.locator("[data-jump-latest]").is_hidden())
+                self.assertEqual(topbar.evaluate("el => el.getBoundingClientRect().top"), 0)
             finally:
                 browser.close()
