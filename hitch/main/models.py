@@ -605,3 +605,22 @@ class SwarmMessage(models.Model):
     @override
     def __str__(self) -> str:
         return f"SwarmMessage(board={self.board_id}, sender={self.sender_id})"
+
+
+class SwarmSubscription(models.Model):
+    board = models.ForeignKey(SwarmBoard, on_delete=models.CASCADE, related_name="subscriptions")
+    recipient = models.ForeignKey(SessionMetadata, on_delete=models.CASCADE, related_name="+")
+    after_id = models.PositiveBigIntegerField()
+    latest_id = models.PositiveBigIntegerField(default=0)
+    # Freeze the batch while waiting for a worker acknowledgement. Later posts stay pending.
+    steer_through_id = models.PositiveBigIntegerField(null=True)
+    steer_instance = models.ForeignKey(CodexInstance, null=True, on_delete=models.SET_NULL, related_name="+")
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["board", "recipient"], name="swarm_board_subscriber"),
+        ]
+
+    @override
+    def __str__(self) -> str:
+        return f"SwarmSubscription(board={self.board_id}, recipient={self.recipient_id})"

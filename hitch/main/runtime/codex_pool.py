@@ -536,7 +536,7 @@ def steer_instance(
     expected_thread_id: str,
     prompt: str,
     input_image_paths: list[str] | None = None,
-    dm_id: int | None = None,
+    swarm_id: str | None = None,
 ) -> CodexInstance | PendingSteer | None:
     """Steer a specific active worker, identified by its primary key.
 
@@ -557,7 +557,7 @@ def steer_instance(
     kwargs: dict[str, Any] = {"prompt": prompt}
     if input_image_paths:
         kwargs["input_image_paths"] = input_image_paths
-    return _steer_instance(instance, dm_id=dm_id, **kwargs)
+    return _steer_instance(instance, swarm_id=swarm_id, **kwargs)
 
 
 def control_path_for(instance: CodexInstance) -> Path:
@@ -604,7 +604,7 @@ def _steer_instance(
     *,
     prompt: str,
     input_image_paths: list[str] | None = None,
-    dm_id: int | None = None,
+    swarm_id: str | None = None,
 ) -> CodexInstance | PendingSteer | None:
     """Queue one steer request for ``instance`` and nudge its worker.
 
@@ -629,7 +629,7 @@ def _steer_instance(
     if not _track_steer_input_attachments(instance, image_paths):
         return None
     images_tracked = bool(image_paths)
-    steer_id = uuid.uuid4().hex if dm_id is None else f"dm-{dm_id}"
+    steer_id = uuid.uuid4().hex if swarm_id is None else swarm_id
     try:
         payload: dict[str, Any] = {
             "op": "steer",
@@ -651,7 +651,7 @@ def _steer_instance(
         except OSError:
             # The control thread also polls without a signal.
             pass
-    return _await_steer_ack(instance, steer_id, image_paths=image_paths, wait=dm_id is None)
+    return _await_steer_ack(instance, steer_id, image_paths=image_paths, wait=swarm_id is None)
 
 
 def _await_steer_ack(
@@ -714,10 +714,10 @@ def _read_steer_ack(
     return None
 
 
-def dm_steer_status(instance: CodexInstance, dm_id: int) -> bool | None:
+def swarm_steer_status(instance: CodexInstance, swarm_id: str) -> bool | None:
     """Return True for delivered, None for queued, or False for retryable."""
     for record in reversed(_control_records(control_path_for(instance))):
-        if record["id"] != f"dm-{dm_id}":
+        if record["id"] != swarm_id:
             continue
         if record.get("op") == "steer_ack":
             return bool(record.get("delivered"))

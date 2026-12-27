@@ -80,6 +80,7 @@ from openai_codex.generated.v2_all import (
 from openai_codex.models import JsonObject, Notification
 from pydantic import BaseModel
 
+from hitch.main import swarm
 from hitch.main.models import ApprovalRequest, CodexInstance, UserInputRequest
 from hitch.main.runtime import disk_cleanup
 from hitch.main.runtime.app_server_pool import open_codex_resumed
@@ -115,7 +116,7 @@ from hitch.main.runtime.question_transport import QuestionClient, is_user_input_
 from hitch.main.runtime.question_transport import QuestionCodex as Codex
 from hitch.main.runtime.systemd_isolation import worker_oom_context
 from hitch.main.runtime.turn_errors import CapacityFailureTracker
-from hitch.main.sessions.agent_tasks import SWARM_DM_AGENT_KIND
+from hitch.main.sessions.agent_tasks import SWARM_AGENT_KINDS
 from hitch.main.sessions.hitch_instructions import combined_developer_instructions
 from hitch.main.sessions.session_images import render_shared_images
 from hitch.main.sessions.session_settings import _PLAN_MODE_REASONING_EFFORT
@@ -1027,11 +1028,32 @@ def _drain_steer_requests(
         text = request.get("input")
         input_image_paths = _control_input_image_paths(request.get("inputImagePaths"))
         if isinstance(text, str) and (text.strip() or input_image_paths):
+            steer_id = request.get("id")
+            if isinstance(steer_id, str) and steer_id.startswith("board-") and not _notice_pending(instance, steer_id):
+                _append_steer_ack(control_path, steer_id, delivered=False)
+                continue
             sent = _try_steer(turn, text, input_image_paths=input_image_paths)
             if not sent:
                 discard_input_attachment_paths(instance, input_image_paths)
             _append_steer_ack(control_path, request.get("id"), delivered=sent)
     return control_offset + len(complete)
+
+
+def _notice_pending(instance: CodexInstance, steer_id: str) -> bool:
+    """A subscription can be cancelled while its notice waits in the control file."""
+    from django.db import connection
+
+    try:
+        _, subscription_id, through = steer_id.split("-")
+        return swarm.pending_board_notices().filter(
+            pk=int(subscription_id), recipient__thread_id=instance.thread_id, steer_instance=instance,
+            steer_through_id=int(through), after_id__lt=int(through),
+        ).exists()
+    except Exception as exc:
+        _worker_log(instance.pk, f"Cannot verify board notice {steer_id}: {exc}")
+        return False
+    finally:
+        connection.close()
 
 
 def _apply_turn_model_settings(
@@ -1862,8 +1884,8 @@ def _make_approval_handler(
                     cwd=instance.cwd,
                     thread_id=instance.thread_id,
                     instance_id=instance.pk,
-                    # DM turns use the ordinary session's tool permissions.
-                    agent_kind="" if instance.agent_kind == SWARM_DM_AGENT_KIND else instance.agent_kind,
+                    # Swarm turns use the ordinary session's tool permissions.
+                    agent_kind="" if instance.agent_kind in SWARM_AGENT_KINDS else instance.agent_kind,
                     user_message_index=instance.user_message_index,
                     cancel_requested=lambda: _cancel_requested or question_cancelled(),
                     on_response_sent=on_response_sent,
