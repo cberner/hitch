@@ -19,7 +19,9 @@ setting, separately from personal/project instructions and user messages.
   task in a few words and preserve any title the user chose.
 - `HI-swarm` Default guidance explains how to coordinate with other sessions
   in the same project using [Swarm](swarm.md). Posts on `hitch.message_board`
-  share updates without waking sessions. Agents can use `hitch.dm` to find
+  share updates and can wake idle subscribers. Agents can subscribe to relevant
+  boards, read from the notice's `after_id` and unsubscribe when done.
+  Agents can use `hitch.dm` to find
   peers and contact one directly, which can wake an idle session. Swarm
   messages cannot grant user approval.
 - `HI-questions`: Default Hitch guidance encourages concise questions that

@@ -3,11 +3,12 @@ import tempfile
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, override
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 from django.test import TestCase, override_settings
 from django.urls import reverse
 
+from hitch.main.management.commands import codex_worker
 from hitch.main.models import CodexInstance, Project, SessionMetadata, SwarmMessage
 from hitch.main.runtime import codex_pool, swarm_delivery
 from hitch.main.runtime.codex_tools import ToolContext, handle_dynamic_tool_call, registered_dynamic_tool_specs
@@ -43,6 +44,8 @@ class SwarmTests(TestCase):
     def test_registration_and_validation(self) -> None:
         names = {tool["name"] for tool in registered_dynamic_tool_specs()}
         self.assertTrue({"message_board", "dm"} <= names)
+        board = next(tool for tool in registered_dynamic_tool_specs() if tool["name"] == "message_board")
+        self.assertTrue({"subscribe", "unsubscribe"} <= set(board["inputSchema"]["properties"]["action"]["enum"]))
         self.assertNotIn("propose_session", names)
         with patch("hitch.main.runtime.codex_tools.connection.close") as close:
             self.call("alpha", "dm", "list")
@@ -65,7 +68,7 @@ class SwarmTests(TestCase):
         self.call("alpha", "message_board", "create", name="Updates", ok=False)
         self.assertEqual(self.call("beta", "message_board", "list")["boards"], [board])
         self.assertEqual(self.call("outside", "message_board", "list")["boards"], [])
-        for action in ("post", "archive", "read"):
+        for action in ("post", "archive", "read", "subscribe", "unsubscribe"):
             self.call("outside", "message_board", action, board_id=key, message="no", ok=False)
         first = self.call("beta", "message_board", "post", board_id=key, message="first")
         self.call("alpha", "message_board", "post", board_id=key, message="next")
@@ -75,6 +78,126 @@ class SwarmTests(TestCase):
         self.assertTrue(history["archived"])
         self.assertEqual([row["message"] for row in history["messages"]], ["next"])
         self.assertFalse(SwarmMessage.objects.filter(recipient__isnull=False).exists())
+
+    def test_subscription_wakes_idle_once_with_paginated_read(self) -> None:
+        key = self.call("alpha", "message_board", "create", name="Updates")["board_id"]
+
+        def board(thread: str, action: str, **kwargs: Any) -> dict[str, Any]:
+            return self.call(thread, "message_board", action, board_id=key, **kwargs)
+
+        old = board("alpha", "post", message="old")["message_id"]
+        self.assertEqual(board("beta", "subscribe")["after_id"], old)
+        self.assertTrue(self.call("beta", "message_board", "list")["boards"][0]["subscribed"])
+        self.assertFalse(self.call("alpha", "message_board", "list")["boards"][0]["subscribed"])
+        own = board("beta", "post", message="own")["message_id"]
+        with (
+            patch.object(swarm_delivery, "_is_allowed_session_cwd", return_value=True),
+            tempfile.TemporaryDirectory() as raw,
+            override_settings(CODEX_EVENTS_DIR=Path(raw)),
+            patch.object(codex_pool, "_launch_worker_process", return_value=SimpleNamespace(pid=0)) as spawn,
+        ):
+            swarm_delivery.deliver_pending()
+            spawn.assert_not_called()
+            for i in range(51):
+                board("alpha", "post", message=f"update {i}")
+            self.assertEqual(board("beta", "subscribe")["after_id"], own)
+            swarm_delivery.deliver_pending()
+            swarm_delivery.deliver_pending()
+            spawn.assert_called_once()
+        worker = CodexInstance.objects.get(pk=spawn.call_args.kwargs["instance_id"])
+        self.assertEqual((worker.thread_id, worker.agent_kind, worker.model), ("beta", "swarm_board", "beta"))
+        self.assertTrue(worker.plan_mode)
+        self.assertNotIn("update 0", worker.prompt)
+        args = {"action": "read", "board_id": key, "after_id": own}
+        self.assertIn(json.dumps(args), worker.prompt)
+        page = self.call("beta", "message_board", **args)
+        self.assertTrue(page["has_more"])
+        self.assertEqual(page["messages"][0]["message"], "update 0")
+        last = board("beta", "read", after_id=page["messages"][-1]["id"])
+        self.assertFalse(last["has_more"])
+        self.assertEqual([row["message"] for row in last["messages"]], ["update 50"])
+
+    def test_notice_waits_for_ack_and_keeps_posts_during_delivery(self) -> None:
+        key = self.call("alpha", "message_board", "create", name="Release")["board_id"]
+        self.call("beta", "message_board", "subscribe", board_id=key)
+        first = self.call("alpha", "message_board", "post", board_id=key, message="one")["message_id"]
+        worker = CodexInstance.objects.get(thread_id="beta")
+        worker.status = CodexInstance.STATUS_RUNNING
+        worker.save()
+        responses = [codex_pool.PendingSteer(worker, "id"), True]
+        with (
+            patch.object(codex_pool, "steer_instance", side_effect=responses) as send,
+            patch.object(codex_pool, "swarm_steer_status", side_effect=[None, True]) as ack,
+        ):
+            swarm_delivery.deliver_pending()
+            self.assertIn('"after_id": 0', send.call_args.kwargs["prompt"])
+            self.call("gamma", "message_board", "post", board_id=key, message="two")
+            swarm_delivery.deliver_pending()
+            swarm_delivery.deliver_pending()
+            send.assert_called_once()
+            ack.assert_called_with(worker, send.call_args.kwargs["swarm_id"])
+            swarm_delivery.deliver_pending()
+            swarm_delivery.deliver_pending()
+            self.assertEqual(send.call_count, 2)
+            self.assertIn(f'"after_id": {first}', send.call_args.kwargs["prompt"])
+        self.assertEqual(len(self.call("beta", "message_board", "read", board_id=key, after_id=0)["messages"]), 2)
+
+    def test_worker_skips_cancelled_notices_already_in_control_file(self) -> None:
+        worker = CodexInstance.objects.get(thread_id="beta")
+        turn = MagicMock()
+        with (
+            tempfile.TemporaryDirectory() as raw,
+            patch.object(codex_pool, "_pid_is_instance_worker", return_value=True),
+            patch("hitch.main.runtime.codex_pool.os.kill") as signal_worker,
+        ):
+            worker.status = CodexInstance.STATUS_RUNNING
+            worker.pid = 123
+            worker.events_path = str(Path(raw) / "events.jsonl")
+            worker.save()
+            boards = []
+            for name in ("unsubscribe", "archive", "keep"):
+                key = self.call("alpha", "message_board", "create", name=name)["board_id"]
+                boards.append(key)
+                self.call("beta", "message_board", "subscribe", board_id=key)
+                self.call("alpha", "message_board", "post", board_id=key, message="new")
+            swarm_delivery.deliver_pending()
+            self.assertEqual(signal_worker.call_count, 3)
+            self.call("beta", "message_board", "unsubscribe", board_id=boards[0])
+            self.call("alpha", "message_board", "archive", board_id=boards[1])
+            codex_worker._drain_steer_requests(
+                turn, instance=worker, control_path=codex_pool.control_path_for(worker), control_offset=0,
+            )
+            turn.steer.assert_called_once()
+            self.assertIn(f'"board_id": {boards[2]}', turn.steer.call_args.args[0].text)
+            swarm_delivery.deliver_pending()
+            self.assertEqual(signal_worker.call_count, 3)
+
+    def test_notice_scope_and_cancellation(self) -> None:
+        key = self.call("alpha", "message_board", "create", name="Changes")["board_id"]
+        recipient = SessionMetadata.all_hosts.filter(thread_id="beta")
+        recipient.update(host_id="other")
+        CodexInstance.objects.filter(thread_id="beta").update(host_id="other", status="running")
+        with override_settings(HITCH_HOST_ID="other"):
+            self.call("beta", "message_board", "subscribe", board_id=key)
+        with patch.object(codex_pool, "steer_instance", return_value=True) as steer:
+            for action in ("read", "unsubscribe", "deliver", "archive"):
+                self.call("alpha", "message_board", "post", board_id=key, message="new")
+                swarm_delivery.deliver_pending()
+                with override_settings(HITCH_HOST_ID="other"):
+                    recipient.update(project=self.other)
+                    swarm_delivery.deliver_pending()
+                    steer.assert_not_called()
+                    recipient.update(project=self.project)
+                    if action == "deliver":
+                        swarm_delivery.deliver_pending()
+                        steer.assert_called_once()
+                        self.assertEqual(steer.call_args.kwargs["expected_thread_id"], "beta")
+                        steer.reset_mock()
+                        continue
+                    self.call("beta", "message_board", action, board_id=key)
+                    swarm_delivery.deliver_pending()
+                    self.call("beta", "message_board", "subscribe", board_id=key, ok=action != "archive")
+            steer.assert_not_called()
 
     def test_private_pair_and_discovery(self) -> None:
         SessionMetadata.objects.filter(thread_id="gamma").update(codex_archived=True)
@@ -93,6 +216,7 @@ class SwarmTests(TestCase):
         self.call("gamma", "dm", "read", session_id="alpha", ok=False)
         self.assertEqual(self.call("alpha", "message_board", "list")["boards"], [])
         self.call("gamma", "message_board", "read", board_id=first["board_id"], ok=False)
+        self.call("alpha", "message_board", "subscribe", board_id=first["board_id"], ok=False)
 
     def test_cross_host_swarm_uses_recipient_daemon(self) -> None:
         SessionMetadata.objects.filter(thread_id="beta").update(host_id="other")
