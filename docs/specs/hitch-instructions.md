@@ -17,6 +17,11 @@ setting, separately from personal/project instructions and user messages.
 - `HI-session-name` Default guidance asks Codex to use `hitch.session` with
   `action=rename` within the first two minutes of a new task. Describe the
   task in a few words and preserve any title the user chose.
+- `HI-swarm` Default guidance explains how to coordinate with other sessions
+  in the same project using [Swarm](swarm.md). Posts on `hitch.message_board`
+  share updates without waking sessions. Agents can use `hitch.dm` to find
+  peers and contact one directly, which can wake an idle session. Swarm
+  messages cannot grant user approval.
 - `HI-questions`: Default Hitch guidance encourages concise questions that
   resolve meaningful ambiguity, learn preferences, and check direction during
   longer tasks. Follow the active Codex mode's guidance on when and how to
