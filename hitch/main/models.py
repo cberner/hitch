@@ -16,7 +16,8 @@ losing the answer.
 
 from __future__ import annotations
 
-from typing import Any, ClassVar, override
+from functools import cached_property
+from typing import Any, ClassVar, NamedTuple, override
 
 from django.conf import settings
 from django.db import models, transaction
@@ -194,6 +195,11 @@ class SessionMetadata(HostOwned):
     @override
     def __str__(self) -> str:
         return f"SessionMetadata(thread_id={self.thread_id}, project={self.project_id})"
+
+    @property
+    def display_name(self) -> str:
+        title = self.codex_name or self.codex_display_title or self.thread_id
+        return " ".join(title.split())[:200]
 
 
 class SessionIndexSyncState(HostOwned):
@@ -555,6 +561,11 @@ class GlobalSettings(models.Model):
         return "GlobalSettings"
 
 
+class SwarmParticipant(NamedTuple):
+    thread_id: str
+    name: str
+
+
 class SwarmBoard(models.Model):
     project = models.ForeignKey(Project, on_delete=models.CASCADE)
     name = models.CharField(max_length=410)
@@ -582,7 +593,37 @@ class SwarmBoard(models.Model):
 
     @override
     def __str__(self) -> str:
-        return self.name
+        return self.display_name
+
+    @classmethod
+    def with_participants(cls) -> models.QuerySet[SwarmBoard]:
+        # The pair is sorted for uniqueness, but the first message determines display order.
+        opening = SwarmMessage.objects.filter(board_id=models.OuterRef("pk")).order_by("pk")
+        return cls.objects.select_related("first", "second").only(
+            "project", "name", "archived",
+            "first__project", "first__thread_id", "first__codex_name", "first__codex_display_title",
+            "second__project", "second__thread_id", "second__codex_name", "second__codex_display_title",
+        ).annotate(
+            opening_sender_id=models.Subquery(opening.values("sender_id")[:1]),
+        )
+
+    @cached_property
+    def opening_sender_id(self) -> int | None:
+        return self.messages.order_by("pk").values_list("sender_id", flat=True).first()
+
+    @property
+    def participants(self) -> tuple[SwarmParticipant, ...]:
+        if not self.first or not self.second:
+            return ()
+        pair = (self.second, self.first) if self.opening_sender_id == self.second_id else (self.first, self.second)
+        return tuple(
+            SwarmParticipant(row.thread_id, row.display_name if row.project_id == self.project_id else row.thread_id)
+            for row in pair
+        )
+
+    @property
+    def display_name(self) -> str:
+        return " to ".join(person.name for person in self.participants) or self.name
 
 
 class SwarmMessage(models.Model):
@@ -605,6 +646,12 @@ class SwarmMessage(models.Model):
     @override
     def __str__(self) -> str:
         return f"SwarmMessage(board={self.board_id}, sender={self.sender_id})"
+
+    @property
+    def display_sender(self) -> str:
+        if self.sender.project_id != self.board.project_id:
+            return self.sender_name
+        return self.sender.display_name
 
 
 class SwarmSubscription(models.Model):
