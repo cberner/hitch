@@ -60,23 +60,31 @@
             min-height: 48px;
         }
         @media (max-width: 640px), (pointer: coarse) {
-            /* Keep navigation independent of the initial jump to the latest message. */
-            html.js {
-                --session-topbar-height: calc(var(--safe-top) + max(48px, 3.625rem));
-                scroll-padding-top: var(--session-topbar-height);
-            }
-            .js body { padding-top: var(--session-topbar-height); }
-            .js .topbar {
-                position: fixed;
-                inset-inline: 0;
-                height: var(--session-topbar-height);
-            }
-            .js .topbar-inner {
-                height: 100%;
+            /* Only the transcript scrolls, including on the first jump to recent messages. */
+            html.js, .js body { overflow: hidden; }
+            .js body {
+                display: flex;
+                flex-direction: column;
                 min-height: 0;
-                padding-block: 0;
+                height: 100vh;
+                height: 100dvh;
+                padding-bottom: 0;
             }
-            .js .task-plan { top: var(--session-topbar-height); }
+            .js .topbar {
+                position: relative;
+                flex: none;
+                background: var(--bg);
+                backdrop-filter: none;
+                -webkit-backdrop-filter: none;
+            }
+            .js main {
+                flex: 1;
+                width: 100%;
+                overflow-y: auto;
+                padding-bottom: calc(var(--composer-height) + 3.5rem + var(--composer-keyboard-offset));
+            }
+            .js body.modal-scroll-locked main { overflow: hidden; }
+            .js .task-plan { top: 0; }
         }
         {% include "_primary_nav_styles.html" %}
         .topbar-title {

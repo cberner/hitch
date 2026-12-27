@@ -924,14 +924,20 @@
             const jumpLatest = document.querySelector("[data-jump-latest]");
             const historyLoader = document.querySelector("[data-history-loader]");
             const historyAll = document.querySelector("[data-history-all]");
-            const scrollRoot = document.scrollingElement || document.documentElement;
+            function findScrollRoot() {
+                return sessionMain && getComputedStyle(sessionMain).overflowY !== "visible"
+                    ? sessionMain
+                    : document.scrollingElement || document.documentElement;
+            }
+            let scrollRoot = findScrollRoot();
+            window.hitch.sessionScrollRoot = () => scrollRoot;
             const FOLLOW_MARGIN = 96;
             let followLatest = !!liveRoot && !historyStartRequested;
-            let lastScrollY = window.scrollY;
+            let lastScrollY = scrollRoot.scrollTop;
             let followFrame = 0;
 
             function distanceFromBottom() {
-                return scrollRoot.scrollHeight - window.innerHeight - window.scrollY;
+                return scrollRoot.scrollHeight - scrollRoot.clientHeight - scrollRoot.scrollTop;
             }
 
             function nearBottom() {
@@ -945,7 +951,7 @@
 
             function scrollToLatest(smooth) {
                 if (document.body.classList.contains("viewing-subagent")) return;
-                window.scrollTo({
+                scrollRoot.scrollTo({
                     top: scrollRoot.scrollHeight,
                     behavior: smooth ? "smooth" : "auto",
                 });
@@ -976,8 +982,19 @@
             if (liveRoot && !historyStartRequested) {
                 requestAnimationFrame(() => scrollToLatest(false));
             }
-            window.addEventListener("scroll", () => {
-                const currentY = window.scrollY;
+            window.addEventListener("resize", () => {
+                const next = findScrollRoot();
+                if (next !== scrollRoot) {
+                    scrollRoot = next;
+                    scrollRoot.scrollTop = lastScrollY;
+                } else if (scrollRoot !== sessionMain) {
+                    return;
+                }
+                if (followLatest) scrollToLatest(false);
+                lastScrollY = scrollRoot.scrollTop;
+            });
+            function onTranscriptScroll() {
+                const currentY = scrollRoot.scrollTop;
                 if (currentY < lastScrollY - 4) {
                     followLatest = false;
                 } else if (nearBottom()) {
@@ -985,7 +1002,9 @@
                 }
                 lastScrollY = currentY;
                 syncJumpButton();
-            }, { passive: true });
+            }
+            window.addEventListener("scroll", onTranscriptScroll, { passive: true });
+            sessionMain?.addEventListener("scroll", onTranscriptScroll, { passive: true });
             if (jumpLatest) {
                 jumpLatest.addEventListener("click", () => {
                     followLatest = true;
@@ -1022,13 +1041,13 @@
                         while (page.firstChild) entries.appendChild(page.firstChild);
                         // The reader may have moved or jumped to latest during the fetch.
                         const oldHeight = scrollRoot.scrollHeight;
-                        const oldY = window.scrollY;
+                        const oldY = scrollRoot.scrollTop;
                         historyLoader.after(entries);
                         historyLoader.dataset.nextUrl = nextUrl;
                         if (nextUrl) historyLoader.disabled = false;
                         else historyLoader.remove();
                         if (liveRoot && followLatest) scrollToLatest(false);
-                        else window.scrollTo(0, oldY + scrollRoot.scrollHeight - oldHeight);
+                        else scrollRoot.scrollTo(0, oldY + scrollRoot.scrollHeight - oldHeight);
                         if (
                             nextUrl
                             && scrollRoot.scrollHeight === oldHeight
@@ -1050,11 +1069,11 @@
                     if (items.some((item) => item.isIntersecting)) loadEarlierHistory();
                 });
                 requestAnimationFrame(() => {
-                    window.scrollTo(0, scrollRoot.scrollHeight);
+                    scrollRoot.scrollTo(0, scrollRoot.scrollHeight);
                     historyObserver.observe(historyLoader);
                 });
             } else if (historyPartial) {
-                requestAnimationFrame(() => window.scrollTo(0, scrollRoot.scrollHeight));
+                requestAnimationFrame(() => scrollRoot.scrollTo(0, scrollRoot.scrollHeight));
             }
 
             // Per-item DOM trackers. Items are keyed by the server-assigned

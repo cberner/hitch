@@ -235,6 +235,9 @@ space used by repetitive reasoning, command, file-change, and web-search activit
   signs remain prose because they are ambiguous, malformed TeX remains visible
   as its source, and the renderer does not trust TeX commands that request
   external resources or unsafe HTML.
+- `ST-mobile-navigation`: On mobile, the session title and both menus stay
+  visible and usable while the transcript jumps to recent messages, follows
+  live updates, or loads earlier history. Keep the task plan below the header.
 - `ST-history-preview`: Large sessions initially render a bounded preview of
   recent persisted user and agent messages. Scrolling upward loads older
   preview pages. An earlier page arriving after Jump to latest must keep
