@@ -972,6 +972,38 @@ class NewSessionViewTests(TestCase):
         self.assertEqual(response.status_code, 302)
         self.assertEqual(mock_spawn.call_args.kwargs["sandbox_policy"], "readOnly")
 
+    @patch("hitch.main.views.common.Codex")
+    def test_pid_write_failure_preserves_launched_worktree_and_images(self, mock_codex: MagicMock) -> None:
+        real_filter = CodexInstance.objects.filter
+
+        def fail_pid_claim(**kwargs: Any) -> Any:
+            if kwargs.get("pid") == 0:
+                raise DatabaseError("locked")
+            return real_filter(**kwargs)
+
+        _setup_codex(mock_codex, models=[])
+        _seed_cookies(self.client, **{_USE_WORKTREES_COOKIE: "true"})
+        with tempfile.TemporaryDirectory() as raw:
+            worktree = ManagedWorktree(path=Path(raw), branch="hitch/test", source_repo=Path(self.REPO))
+            with (
+                override_settings(CODEX_EVENTS_DIR=Path(raw)),
+                patch("hitch.main.repos.discover_repos", return_value=[Path(self.REPO)]),
+                patch.object(common_views, "create_worktree_for_session", return_value=worktree),
+                patch.object(common_views, "cleanup_worktree") as cleanup,
+                patch("hitch.main.runtime.app_server_pool.run_codex_op_with_retry", return_value=("live", None)),
+                patch("hitch.main.runtime.codex_pool._launch_worker_process", return_value=SimpleNamespace(pid=42)),
+                patch.object(CodexInstance.objects, "filter", side_effect=fail_pid_claim),
+                self.assertLogs("hitch.main.runtime.codex_pool", level="ERROR"),
+            ):
+                response = self.client.post(reverse("new_session"), data={
+                    "prompt": "work", "cwd": self.REPO,
+                    "input_images": SimpleUploadedFile("screen.png", _PNG_BYTES, content_type="image/png"),
+                })
+            self.assertEqual(response.status_code, 302)
+            cleanup.assert_not_called()
+            worker = CodexInstance.objects.get(thread_id="live")
+            self.assertTrue(worker.is_active)
+            self.assertEqual(Path(worker.input_image_paths[0]).read_bytes(), _PNG_BYTES)
 
     @patch("hitch.main.views.common.cleanup_worktree")
     @patch("hitch.main.views.common.create_worktree_for_session")

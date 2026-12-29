@@ -199,9 +199,8 @@ def _kill_orphaned_worker(pid: int, instance_id: int) -> bool:
         codex_pool.logger.exception("could not load instance %s for orphan reap", instance_id)
     scope_unit = instance.systemd_scope_unit if instance is not None else None
     # The systemd unit may be absent even for a systemd worker: the row can be
-    # gone (e.g. a reset/cleaned DB) or exist with an empty
-    # ``systemd_scope_unit`` (the parent died after ``systemd-run`` returned but
-    # before saving it). Systemd workers are not launched as our direct session
+    # gone (e.g. a reset/cleaned DB) or a legacy launcher may have exited
+    # before saving it. Systemd workers are not launched as our direct session
     # leaders; if the scanned pid is ours under the relaxed check but fails the
     # session-leader check it was launched under systemd isolation, and the
     # killpg path below would skip it -- leaving its app-server (and the Codex DB

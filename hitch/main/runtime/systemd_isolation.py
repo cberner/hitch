@@ -14,10 +14,9 @@ import logging
 import re
 import shutil
 import subprocess
-import tempfile
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, BinaryIO
+from typing import BinaryIO
 
 from django.conf import settings
 
@@ -212,46 +211,22 @@ def _launch_systemd_worker(
     scope_unit: str,
     worker_argv: list[str],
     env: dict[str, str],
-    stderr: Any = subprocess.DEVNULL,
-    stderr_capture: BinaryIO | None = None,
+    stderr: BinaryIO,
 ) -> codex_pool.WorkerLaunch:
     codex_pool._ensure_systemd_worker_slice()
-    if stderr_capture is not None:
-        stderr_offset = stderr_capture.tell()
-        proc = codex_pool._popen_detached(
-            codex_pool._systemd_scope_argv(
-                systemd_run=systemd_run,
-                scope_unit=scope_unit,
-                worker_argv=worker_argv,
-                env=env,
-                stderr_log_path=_stderr_log_path(stderr_capture),
-            ),
-            env=env,
-            stderr=stderr,
-        )
-        client_exited = codex_pool._check_systemd_run_start_result(
-            proc,
-            scope_unit,
-            stderr_capture,
-            stderr_offset=stderr_offset,
-        )
-        return codex_pool.WorkerLaunch(
-            pid=0,
-            proc=None if client_exited else proc,
+    stderr_offset = stderr.tell()
+    proc = codex_pool._popen_detached(
+        codex_pool._systemd_scope_argv(
+            systemd_run=systemd_run,
             scope_unit=scope_unit,
-        )
-    with tempfile.TemporaryFile() as stderr_file:
-        proc = codex_pool._popen_detached(
-            codex_pool._systemd_scope_argv(
-                systemd_run=systemd_run,
-                scope_unit=scope_unit,
-                worker_argv=worker_argv,
-                env=env,
-            ),
+            worker_argv=worker_argv,
             env=env,
-            stderr=stderr_file,
-        )
-        client_exited = codex_pool._check_systemd_run_start_result(proc, scope_unit, stderr_file)
+            stderr_log_path=_stderr_log_path(stderr),
+        ),
+        env=env,
+        stderr=stderr,
+    )
+    client_exited = codex_pool._check_systemd_run_start_result(proc, scope_unit, stderr, stderr_offset=stderr_offset)
     return codex_pool.WorkerLaunch(
         pid=0,
         proc=None if client_exited else proc,
