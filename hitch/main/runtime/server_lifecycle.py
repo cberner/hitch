@@ -76,19 +76,22 @@ def _configured_bool(env_var: str) -> bool | None:
         return False
     return None
 
+
 class SchedulerHandle:
-    """Start a scheduler once and wrap ticks in DB cleanup and exception logging."""
+    """Keep at most one live thread per scheduler and isolate tick failures."""
 
     def __init__(self, *, thread_name: str) -> None:
         self._lock = threading.Lock()
-        self._started = False
+        self._thread: threading.Thread | None = None
         self._thread_name = thread_name
 
     def start(self, target: Callable[[], None]) -> bool:
-        """Start ``target`` on a daemon thread once; False if already started."""
+        """Start or replace an exited scheduler. Return False while it is alive."""
         with self._lock:
-            if self._started:
-                return False
+            if self._thread is not None:
+                if self._thread.is_alive():
+                    return False
+                logger.warning("Restarting exited scheduler %s", self._thread_name)
             thread = threading.Thread(
                 target=target,
                 name=self._thread_name,
@@ -96,20 +99,23 @@ class SchedulerHandle:
             )
             # Only mark successful starts so a failed OS thread start is retryable.
             thread.start()
-            self._started = True
+            self._thread = thread
             return True
 
     def run_tick(self, tick: Callable[[], _TickResultT]) -> _TickResultT | None:
         """Run one tick, logging failures without killing the scheduler thread."""
-        close_old_connections()
         try:
+            close_old_connections()
             return tick()
         except Exception:
             logger.exception("scheduler %s tick failed", self._thread_name)
             return None
         finally:
-            close_old_connections()
+            try:
+                close_old_connections()
+            except Exception:
+                logger.exception("scheduler %s connection cleanup failed", self._thread_name)
 
     def reset_for_tests(self) -> None:
         with self._lock:
-            self._started = False
+            self._thread = None

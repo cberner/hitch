@@ -9,13 +9,11 @@ from dataclasses import dataclass
 from typing import Any
 
 from django.db import connection
-from django.utils import timezone
 from openai_codex import Codex
-from openai_codex.errors import CodexError, InvalidRequestError
-from openai_codex.generated.v2_all import GetAccountRateLimitsResponse
+from openai_codex.errors import InvalidRequestError
 
 from hitch.main import swarm
-from hitch.main.runtime import session_tool
+from hitch.main.runtime import quota_watch, session_tool
 from hitch.main.sessions import session_index
 from hitch.main.sessions.agent_tasks import PR_AGENT_KINDS, PR_PUBLISH_AGENT_KIND, PR_WATCH_AGENT_KIND
 from hitch.main.workflows import pr_tracking, pr_watch
@@ -29,7 +27,7 @@ _HITCH_NAMESPACE = "hitch"
 _SESSION_TOOL = "session"
 _WATCH_PR_TOOL = "watch_pr"
 _UNWATCH_PR_TOOL = "unwatch_pr"
-_GET_CODEX_QUOTA_TOOL = "get_codex_quota"
+_QUOTA_TOOL = "quota"
 
 
 def _not_cancelled() -> bool:
@@ -95,6 +93,9 @@ def handle_dynamic_tool_call(params: dict[str, Any] | None, context: ToolContext
             return _tool_response("rename_session accepts only name", success=False)
         params = {"arguments": {"action": "rename", **args}}
         tool_name = _SESSION_TOOL
+    if namespace == _HITCH_NAMESPACE and tool_name == "get_codex_quota" and params.get("arguments") == {}:
+        params = {"arguments": {"action": "get"}}
+        tool_name = _QUOTA_TOOL
     tool = _TOOLS.get((namespace, tool_name))
     if tool is None:
         return _tool_response(f"unknown Hitch tool: {namespace}.{tool_name}", success=False)
@@ -108,6 +109,7 @@ def handle_dynamic_tool_call(params: dict[str, Any] | None, context: ToolContext
             connection.close()
     except (
         HitchToolError,
+        quota_watch.QuotaError,
         swarm.SwarmError,
         session_tool.SessionError,
         pr_watch.PrWatchError,
@@ -150,39 +152,18 @@ def _handle_session(arguments: dict[str, Any], context: ToolContext) -> str:
     return f"Renamed current session to: {name}"
 
 
-def _handle_get_codex_quota(arguments: dict[str, Any], context: ToolContext) -> str:
-    if arguments:
-        raise HitchToolError("this tool does not accept arguments")
-
-    from hitch.main.runtime import app_server_pool
-
-    # Borrow a separate transport to avoid re-entering the worker's reader
-    # thread. Every call must request the backend, bypassing Hitch's caches.
-    try:
-        response = app_server_pool.run_borrowed_op_with_retry(
-            Codex,
-            lambda codex: codex._client.request(
-                "account/rateLimits/read",
-                None,
-                response_model=GetAccountRateLimitsResponse,
-            ),
-            enable_memories=context.enable_memories,
-            web_search_mode=context.web_search_mode,
-        )
-    except CodexError as exc:
-        raise HitchToolError(
-            "Could not fetch fresh Codex quota; no cached value was returned. Try again later."
-        ) from exc
-
-    snapshot = response.rate_limits
-    if snapshot.primary is None and snapshot.secondary is None:
-        raise HitchToolError("Codex returned no quota windows; remaining quota is unknown.")
-    data = snapshot.model_dump(mode="json")
-    for name in ("primary", "secondary"):
-        window = data[name]
-        if window is not None:
-            window["remaining_percent"] = max(0, min(100, 100 - window["used_percent"]))
-    return json.dumps({"fetched_at": timezone.now().isoformat(), "rate_limits": data})
+def _handle_quota(arguments: dict[str, Any], context: ToolContext) -> str:
+    action = arguments.get("action")
+    if set(arguments) != {"action"} or action not in ("get", "watch", "unwatch"):
+        raise HitchToolError("Choose get, watch or unwatch.")
+    if action == "unwatch":
+        quota_watch.set_watch(context.thread_id, None)
+        return json.dumps({"watching": False})
+    snapshot = quota_watch.fetch(enable_memories=context.enable_memories, web_search_mode=context.web_search_mode)
+    if action == "watch":
+        quota_watch.set_watch(context.thread_id, snapshot)
+        snapshot["watching"] = True
+    return json.dumps(snapshot)
 
 
 def _handle_watch_pr(arguments: dict[str, Any], context: ToolContext) -> str:
@@ -365,20 +346,25 @@ _TOOLS: dict[tuple[str, str], HitchTool] = {
         },
         handler=_handle_session,
     ),
-    (_HITCH_NAMESPACE, _GET_CODEX_QUOTA_TOOL): HitchTool(
+    (_HITCH_NAMESPACE, _QUOTA_TOOL): HitchTool(
         namespace=_HITCH_NAMESPACE,
-        name=_GET_CODEX_QUOTA_TOOL,
+        name=_QUOTA_TOOL,
         description=(
-            "Fetch the remaining Codex account quota from the backend on every call, without cached fallback. "
-            "Returns remaining_percent (0-100), used_percent, window_duration_mins, and resets_at "
-            "(Unix seconds) for primary and secondary windows, plus fetched_at (UTC). "
-            "A missing window or reset time is unknown, not unlimited quota. "
-            "Use this to check progress toward a user-specified quota stopping threshold; "
-            "recheck while working and stop when the threshold is reached. "
-            "If the fetch fails, quota is unknown; do not assume it is safe to continue quota-bounded work."
+            "Use watch for quota-bounded work. It returns fresh Codex quota and subscribes this session "
+            "across turns. While running, receive notices when remaining quota drops by at least one "
+            "percentage point in either window (shared checks every 60 seconds). Stop at the user's "
+            "threshold. Use unwatch when done. Use get for a fresh one-time check, including on resume. "
+            "Results include primary and secondary remaining_percent, used_percent, window_duration_mins, "
+            "resets_at (Unix seconds) and fetched_at (UTC). Missing windows or failed reads mean unknown "
+            "quota. Do not assume it is safe to continue quota-bounded work."
         ),
-        input_schema={"type": "object", "properties": {}, "additionalProperties": False},
-        handler=_handle_get_codex_quota,
+        input_schema={
+            "type": "object",
+            "properties": {"action": {"type": "string", "enum": ["get", "watch", "unwatch"]}},
+            "required": ["action"],
+            "additionalProperties": False,
+        },
+        handler=_handle_quota,
     ),
     (_HITCH_NAMESPACE, _WATCH_PR_TOOL): HitchTool(
         namespace=_HITCH_NAMESPACE,

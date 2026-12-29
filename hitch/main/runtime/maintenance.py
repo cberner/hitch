@@ -7,9 +7,8 @@ import threading
 import time
 
 from django.conf import settings
-from django.db import close_old_connections
 
-from hitch.main.runtime import disk_cleanup, reconciliation, retention, server_lifecycle, swarm_delivery
+from hitch.main.runtime import disk_cleanup, quota_watch, reconciliation, retention, server_lifecycle, swarm_delivery
 from hitch.main.workflows import pr_watch_service
 
 logger = logging.getLogger(__name__)
@@ -56,12 +55,7 @@ def _maintenance_scheduler_loop() -> None:
     # and surface as "database is locked" on the first turns after boot.
     # Runs before this process warms its own pool, so only ownerless
     # servers can match.
-    try:
-        reconciliation.reap_orphaned_app_servers()
-    except Exception:
-        logger.exception("failed to reap orphaned codex app-servers at startup")
-    finally:
-        close_old_connections()
+    _scheduler.run_tick(reconciliation.reap_orphaned_app_servers)
     stop = threading.Event()
     start = time.monotonic()
     next_disk_cleanup_at = start + _DISK_USAGE_CLEANUP_INTERVAL_SECONDS
@@ -78,6 +72,8 @@ def _maintenance_scheduler_loop() -> None:
 
 
 def _run_maintenance_scheduler_tick() -> None:
+    # Recheck liveness even when no browser requests reach this host.
+    _scheduler.run_tick(quota_watch.start_scheduler)
     _scheduler.run_tick(_maintenance_tick)
 
 
@@ -94,13 +90,7 @@ def _run_due_disk_usage_cleanup(
     if current < next_due_at:
         return next_due_at
 
-    close_old_connections()
-    try:
-        disk_cleanup.run_finished_session_disk_cleanup()
-    except Exception:
-        logger.exception("failed to run scheduled Hitch disk cleanup")
-    finally:
-        close_old_connections()
+    _scheduler.run_tick(disk_cleanup.run_finished_session_disk_cleanup)
     return current + _DISK_USAGE_CLEANUP_INTERVAL_SECONDS
 
 
@@ -114,15 +104,7 @@ def _run_due_row_retention(
     if current < next_due_at:
         return next_due_at
 
-    close_old_connections()
-    try:
-        result = retention.run_retention_sweep()
-        if result.throttles_deleted:
-            logger.info(
-                "retention removed %s throttle row(s)", result.throttles_deleted
-            )
-    except Exception:
-        logger.exception("failed to run scheduled retention sweep")
-    finally:
-        close_old_connections()
+    result = _scheduler.run_tick(retention.run_retention_sweep)
+    if result and result.throttles_deleted:
+        logger.info("retention removed %s throttle row(s)", result.throttles_deleted)
     return current + _ROW_RETENTION_INTERVAL_SECONDS
