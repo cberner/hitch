@@ -311,14 +311,50 @@ class PrWatchToolTests(TestCase):
         mock_watch.assert_not_called()
         self.assertFalse(SessionPullRequest.objects.exists())
 
-    def test_registered_specs_include_watch_pr(self) -> None:
+    def test_registered_pr_actions(self) -> None:
         specs = registered_dynamic_tool_specs()
+        self.assertFalse({"watch_pr", "unwatch_pr"} & {spec["name"] for spec in specs})
+        spec = next(spec for spec in specs if spec["name"] == "pr")
+        self.assertEqual(spec["namespace"], "hitch")
+        self.assertEqual(spec["inputSchema"]["required"], ["action", "url"])
+        self.assertEqual(spec["inputSchema"]["properties"]["action"]["enum"], ["get", "watch", "unwatch"])
+        for args in ({"url": _PR_URL}, {"action": "watch"}, {"action": "wait", "url": _PR_URL},
+                     {"action": "watch", "url": _PR_URL, "poll": True}):
+            response = handle_dynamic_tool_call({"tool": "pr", "arguments": args}, ToolContext(self.cwd, "main"))
+            self.assertFalse(response["success"])
 
-        watch = next(spec for spec in specs if spec["name"] == "watch_pr")
-        self.assertEqual(watch["namespace"], "hitch")
-        self.assertEqual(watch["inputSchema"]["required"], ["url"])
-        unwatch = next(spec for spec in specs if spec["name"] == "unwatch_pr")
-        self.assertEqual(unwatch["inputSchema"]["required"], ["url"])
+    @patch("hitch.main.workflows.pr_watch.validate_published_pr_checkout")
+    @patch("hitch.main.workflows.pr_watch.observe_pr")
+    def test_pr_actions_return_one_snapshot_without_waiting(self, observe: MagicMock, validate: MagicMock) -> None:
+        def call(action: str, kind: str = "") -> dict[str, object]:
+            response = handle_dynamic_tool_call(
+                {"tool": "pr", "arguments": {"action": action, "url": _PR_URL}},
+                ToolContext(self.cwd, "main", instance_id=7, agent_kind=kind),
+            )
+            self.assertTrue(response["success"], response)
+            return _tool_result(response)
+
+        observe.side_effect = [
+            _observation(), _observation(), _observation({"ci_status": "pending"}),
+            _observation({"state": "merged", "merged": True}),
+        ]
+        self.assertEqual(call("get")["status"], "ready")
+        self.assertFalse(call("watch", agent_tasks.REVIEW_AGENT_KIND)["watching"])
+        self.assertFalse(SessionPullRequest.objects.exists())
+        validate.assert_not_called()
+        result = call("watch")
+        self.assertTrue(result["watching"])
+        self.assertEqual(result["status"], "pending")
+        self.assertNotIn("next_action", result)
+        validate.assert_called_once_with(cwd=self.cwd, url=_PR_URL)
+        record = SessionPullRequest.objects.get(thread_id="main")
+        self.assertEqual(record.state[pr_watch.PR_WATCH_RESULT_STATE_KEY], result)
+        self.assertEqual(call("get")["status"], "terminal")
+        self.assertEqual(SessionPullRequest.objects.get(pk=record.pk).state, record.state)
+        self.assertFalse(call("unwatch")["watching"])
+        record.refresh_from_db()
+        self.assertFalse(record.state[pr_tracking.WATCH_ACTIVE_STATE_KEY])
+        self.assertEqual(observe.call_count, 4)
 
     @patch("hitch.main.workflows.pr_watch.observe_pr")
     def test_informational_feedback_returns_guidance_and_resumes_watch(

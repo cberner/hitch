@@ -43,6 +43,8 @@ from hitch.main.workflows.pr_handoff import (
 logger = logging.getLogger(__name__)
 
 WATCH_ACTIVE_STATE_KEY = "watch_active"
+WATCH_LIVE_STATE_KEY = "watch_live"
+WATCH_NOTICE_STATE_KEY = "watch_notice"
 WATCH_TERMINAL_PENDING_STATE_KEY = "watch_terminal_pending"
 WATCH_TERMINAL_INSTANCE_STATE_KEY = "watch_terminal_instance_id"
 WATCH_TOKEN_STATE_KEY = "watch_token"
@@ -104,8 +106,9 @@ def begin_pr_watch_invocation(
     agent_kind: str,
     requested_pr: dict[str, Any],
     ordinary_preflight: OrdinaryPrWatchPreflight | None = None,
+    live: bool = False,
 ) -> tuple[PrWatchRegistration | None, str]:
-    """Register an invocation-owned PR before entering the polling loop."""
+    """Register an invocation-owned PR before reading GitHub."""
     ordinary_turn = not agent_kind
     if not ordinary_turn and agent_kind not in PR_AGENT_KINDS:
         return None, ""
@@ -153,9 +156,8 @@ def begin_pr_watch_invocation(
             and record.state.get(WATCH_ACTIVE_STATE_KEY) is True
             and not _pr_handoff_is_terminal(current_pr)
         ):
-            raise pr_watch.PrWatchError(
-                "call hitch.unwatch_pr for the current PR before watching a different PR"
-            )
+            tool = "hitch.pr action=unwatch" if live else "hitch.unwatch_pr"
+            raise pr_watch.PrWatchError(f"Call {tool} for the current PR before watching a different PR")
         state = dict(record.state)
         state.pop(_SUPERSEDED_BY_INSTANCE_STATE_KEY, None)
         state.pop(_SUPERSEDED_AT_STATE_KEY, None)
@@ -171,6 +173,11 @@ def begin_pr_watch_invocation(
                 current_pr, requested_pr
             )
         state[WATCH_ACTIVE_STATE_KEY] = True
+        state.pop(WATCH_NOTICE_STATE_KEY, None)
+        if live:
+            state[WATCH_LIVE_STATE_KEY] = "starting"
+        else:
+            state.pop(WATCH_LIVE_STATE_KEY, None)
         state.pop(WATCH_TERMINAL_PENDING_STATE_KEY, None)
         state.pop(WATCH_TERMINAL_INSTANCE_STATE_KEY, None)
         state[WATCH_TOKEN_STATE_KEY] = uuid.uuid4().hex
@@ -266,11 +273,14 @@ def record_pr_watch_result(
                 result.get("gates") if isinstance(result.get("gates"), list) else []
             ),
         }
+        state.pop(WATCH_NOTICE_STATE_KEY, None)
         if observed_pr:
             state[PR_HANDOFF_STATE_KEY] = _merge_pr_handoff_dicts(
                 current_pr, observed_pr
             )
         if delivered and observed_pr:
+            if WATCH_LIVE_STATE_KEY in state:
+                state[WATCH_LIVE_STATE_KEY] = "live"
             state[WATCH_DELIVERED_STATE_KEY] = pr_watch.event_fingerprint(result)
             state[WATCH_FEEDBACK_STATE_KEY] = result.get("feedback_fingerprint", "")
         if _pr_handoff_is_terminal(state.get(PR_HANDOFF_STATE_KEY, {})):
@@ -311,6 +321,9 @@ def acknowledge_pr_watch_result(
             WATCH_DELIVERED_STATE_KEY: pr_watch.event_fingerprint(result),
             WATCH_FEEDBACK_STATE_KEY: result.get("feedback_fingerprint", ""),
         }
+        if WATCH_LIVE_STATE_KEY in record.state:
+            record.state[WATCH_LIVE_STATE_KEY] = "live"
+        record.state.pop(WATCH_NOTICE_STATE_KEY, None)
         if result.get("status") == "terminal":
             record.state.pop(WATCH_TERMINAL_PENDING_STATE_KEY, None)
         record.save(update_fields=["state", "updated_at"])
@@ -338,6 +351,7 @@ def unwatch_pr(*, thread_id: str, instance_id: int, requested_pr: dict[str, Any]
         if _record_has_newer_instance(record, instance_id) or _newer_user_instance_exists(thread_id, instance_id):
             raise pr_watch.PrWatchError("a newer session turn already owns this pull request")
         _validate_pr_identity(pr_handoff_for_record(record), requested_pr)
+        record.state.pop(WATCH_NOTICE_STATE_KEY, None)
         record.state = {
             **record.state,
             WATCH_ACTIVE_STATE_KEY: False,

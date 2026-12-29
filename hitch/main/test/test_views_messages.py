@@ -1427,7 +1427,7 @@ class SendMessageViewTests(TestCase):
             with self.subTest(missing=missing):
                 mock_has_watch_tool.reset_mock()
                 mock_spawn.reset_mock()
-                mock_has_watch_tool.side_effect = lambda _thread, *, namespace, name, missing=missing: name != missing
+                mock_has_watch_tool.side_effect = lambda _thread, *, namespace, name, m=missing: name not in ("pr", m)
                 response = self.client.post(
                     reverse("send_message", kwargs={"session_id": "abc"}),
                     data={"prompt": "follow-up"},

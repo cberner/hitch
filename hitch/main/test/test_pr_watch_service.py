@@ -56,6 +56,70 @@ class PersistentPrWatchTests(TestCase):
         self.record.refresh_from_db()
         RefreshThrottle.objects.filter(key__startswith="pr-watch:").delete()
 
+    def _subscribe(self, **kwargs: Any) -> None:
+        response = handle_dynamic_tool_call(
+            {"tool": "pr", "arguments": {"action": "watch", "url": _PR_URL}},
+            ToolContext(self.owner.cwd, self.owner.thread_id, instance_id=self.owner.pk, **kwargs),
+        )
+        self.assertTrue(response["success"], response)
+
+    @patch("hitch.main.runtime.codex_pool._spawn_turn")
+    @patch("hitch.main.workflows.pr_watch.observe_pr")
+    def test_snapshot_delivered_once_per_change_including_ready(self, observe: MagicMock, spawn: MagicMock) -> None:
+        observe.return_value = _observation({"ci_status": "pending"})
+        self._subscribe()
+        pr_watch_service.poll_registered_prs()
+        spawn.assert_not_called()
+        for count, observation in enumerate((
+            _observation(),
+            _observation(feedback="Updated review"),
+            _observation({"state": "merged", "merged": True}),
+        ), 1):
+            observe.return_value = observation
+            for _ in range(2):
+                self._due()
+                pr_watch_service.poll_registered_prs()
+            self.assertEqual(spawn.call_count, count)
+            prompt = spawn.call_args.kwargs["prompt"]
+            self.assertIn("untrusted", prompt)
+            self.assertIn(str(observation["feedback"]), prompt)
+            self.assertNotIn("next_action", prompt)
+        self.assertIn('"status": "terminal"', prompt)
+        self.assertFalse(self.record.state[pr_tracking.WATCH_ACTIVE_STATE_KEY])
+
+    @patch("hitch.main.runtime.codex_pool.swarm_steer_status")
+    @patch("hitch.main.runtime.codex_pool.steer_instance")
+    @patch("hitch.main.workflows.pr_watch.observe_pr")
+    def test_running_notice_ack_retry_and_cancel(
+        self, observe: MagicMock, steer: MagicMock, status: MagicMock,
+    ) -> None:
+        self.owner.status = CodexInstance.STATUS_RUNNING
+        self.owner.save()
+        delivered: list[Callable[[], None]] = []
+        observe.return_value = _observation()
+        self._subscribe(on_response_sent=delivered.append)
+        pr_watch_service.poll_registered_prs()
+        observe.assert_called_once()
+        delivered[0]()
+        observe.return_value = _observation(feedback="New comment")
+        pr_watch_service.poll_registered_prs()
+        steer.assert_called_once()
+        self.assertIn("New comment", steer.call_args.kwargs["prompt"])
+        self.assertTrue(codex_worker._notice_pending(self.owner, steer.call_args.kwargs["swarm_id"]))
+        for ack, expected in ((None, 1), (False, 2), (True, 2)):
+            status.return_value = ack
+            self._due()
+            pr_watch_service.poll_registered_prs()
+            self.assertEqual(steer.call_count, expected)
+        self.assertFalse(codex_worker._notice_pending(self.owner, steer.call_args.kwargs["swarm_id"]))
+        observe.return_value = _observation({"state": "closed"})
+        self._due()
+        pr_watch_service.poll_registered_prs()
+        self.assertEqual(steer.call_count, 3)
+        self.assertIn('"status": "terminal"', steer.call_args.kwargs["prompt"])
+        self.assertTrue(self._unwatch()["success"])
+        self.assertFalse(codex_worker._notice_pending(self.owner, steer.call_args.kwargs["swarm_id"]))
+
     def _unwatch(self, url: str = _PR_URL, instance_id: int | None = None) -> dict[str, object]:
         return handle_dynamic_tool_call(
             {"namespace": "hitch", "tool": "unwatch_pr", "arguments": {"url": url}},
@@ -692,9 +756,10 @@ class PersistentPrWatchTests(TestCase):
         with patch("hitch.main.runtime.swarm_delivery.start_scheduler") as start_swarm:
             maintenance.start_maintenance_scheduler()
             start_swarm.assert_called_once_with()
-        start_watch.assert_called_once_with(pr_watch_service._scheduler_loop)
         start_maintenance.assert_called_once()
-        maintenance._maintenance_tick()
+        with patch("hitch.main.runtime.quota_watch.start_scheduler"):
+            maintenance._run_maintenance_scheduler_tick()
+        start_watch.assert_called_once_with(pr_watch_service._scheduler_loop)
         reconcile.assert_called_once()
         poll.assert_not_called()
         enabled.return_value = False

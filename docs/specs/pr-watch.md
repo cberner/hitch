@@ -12,11 +12,10 @@ explicitly unwatched.
 
 ### 1.2 Definitions
 
-- PR watch tool: The visible coding-agent tool named `hitch.watch_pr`.
-- Watch invocation: One bounded, read-only observation loop run by Hitch when
-  the coding agent invokes the tool.
-- Persistent watch: A durable subscription renewed by `hitch.watch_pr` and stopped
-  by a terminal PR observation or `hitch.unwatch_pr`.
+- PR watch tool: The visible coding-agent tool named `hitch.pr`.
+- Observation: One bounded read of GitHub metadata, reviews and checks.
+- Persistent watch: A durable subscription registered by `action=watch` and
+  stopped by a terminal PR observation or `action=unwatch`.
 - Registered PR: The PR identity and latest observation stored for a session by
   an eligible watch invocation.
 - Actionable result: A watch result that reports a merge conflict, requested
@@ -30,7 +29,7 @@ explicitly unwatched.
 - Let the coding agent publish with Codex's built-in capability and decide how
   to respond to watch results.
 - Return structured evidence inside a bounded tool call, then continue polling
-  between visible turns using the durable registration.
+  during and between visible turns using the durable registration.
 - Retain only the durable PR identity, gate/result snapshot, ownership, and
   post-merge Auto-pull state, plus subscription and delivered-evidence state.
 - Preserve ordinary steering, stopping, and session settings without a PR/QA
@@ -49,20 +48,24 @@ explicitly unwatched.
 
 ### 3.1 Tool Availability and Contract
 
-- `PRWATCH-tool-registration`: Visible coding sessions register the dynamic
-  tools `hitch.watch_pr` and `hitch.unwatch_pr`.
-- `PRWATCH-upgrade-capability`: Dynamic-tool availability is stored in the
-  Codex thread. Existing threads retain their original tool list. Auto-PR
-  and persistent watch registration require both tools. Start a new session
-  to access them.
-  Historical registrations are not silently activated on upgrade.
-- `PRWATCH-url-input`: The tool accepts one required full GitHub pull-request
-  URL and rejects non-PR URLs or missing repository working directories.
-- `PRWATCH-read-only`: An invocation uses non-interactive `gh` reads for PR
-  metadata, review threads, and status checks and performs no mutations.
-- `PRWATCH-bounded`: An invocation polls while gates remain pending for at most
-  30 minutes and bounds every individual GitHub command. Normal turn
-  cancellation interrupts the polling wait without deleting the subscription.
+- `PRWATCH-tool-registration`: Visible coding sessions register `hitch.pr` with
+  required `action` and `url` arguments. Actions match `hitch.quota`.
+  - `get` returns a fresh observation without registering, changing delivery
+    cursors, updating the display or triggering Auto-pull.
+  - `watch` registers the session and returns one fresh observation with
+    `watching` indicating whether the subscription remains active.
+  - `unwatch` cancels the subscription without reading GitHub and returns
+    `watching: false`.
+- `PRWATCH-upgrade-capability`: Codex threads retain their original tool list.
+  Older threads keep the bounded blocking `hitch.watch_pr` and separate
+  `hitch.unwatch_pr` contract, including idle follow-up. Auto-PR requires
+  the new tool or both legacy tools. Historical registrations stay inactive.
+- `PRWATCH-url-input`: Require a full GitHub pull-request URL and an existing
+  working directory for reads. Cancellation works even after checkout removal.
+- `PRWATCH-read-only`: Use non-interactive GitHub reads for PR metadata,
+  review threads and status checks.
+- `PRWATCH-bounded`: Both read actions return after one observation even when
+  gates are pending. Each GitHub command and the entire observation are bounded.
   Dynamic watch calls leave the transport reader free to receive request
   cancellation and turn completion. Cancelled calls do not acknowledge feedback
   that was never returned to the agent.
@@ -72,28 +75,20 @@ explicitly unwatched.
   Acknowledgement failures do not disable the transport or later tool calls.
   Observation processing, including post-merge Auto-pull, finishes before the
   response is sent; the post-send callback only advances delivery cursors.
-  Normal worker shutdown cancels polling and waits for already-started tool
+  Normal worker shutdown cancels reads and waits for already-started tool
   operations, including Auto-pull, to finish cleanup before exiting.
-- `PRWATCH-results`: The tool returns structured JSON with `status`, `summary`,
-  `feedback`, `feedback_fingerprint`, `pr`, `gates`, `blockers`, and Hitch-authored
-  `next_action` guidance. Status is
-  one of `ready`, `terminal`, `action_required`, `attention`, or `timed_out`.
-- `PRWATCH-return-conditions`: An invocation returns when the PR is terminal,
-  all deterministic gates pass, an actionable gate is blocked, new feedback
-  needs assessment, the watch times out, or a GitHub command fails.
-- `PRWATCH-timeout-diagnostics`: A timeout summary identifies the watch time
-  limit and explains the gates still pending in the last complete observation,
-  or states that no complete observation was available. Missing CI results
-  remain pending, but are not described as running jobs unless pending jobs
-  were observed. Missing review approval remains pending even when the
-  repository has no CI workflows.
+- `PRWATCH-results`: JSON snapshots contain `status`, `summary`, `feedback`,
+  `feedback_fingerprint`, `pr`, `gates` and `blockers`. The model chooses
+  what to do with the evidence.
+- `PRWATCH-return-conditions`: Report `ready`, `terminal`, `action_required`,
+  `attention` or `pending`. A failed read returns a tool error.
+- `PRWATCH-timeout-diagnostics`: Only the legacy blocking tool can return
+  `timed_out` with the time limit and any last observed pending gates.
 - `PRWATCH-untrusted-input`: PR comments, review bodies, thread text, and CI
   details are identified as untrusted data. The coding agent assesses them
   before acting.
-- `PRWATCH-repeat-suppression`: A registered session PR remembers its last
-  feedback fingerprint so a repeated invocation does not immediately return
-  the same pending feedback in a hot loop. Background notifications compare
-  feedback, head commit, and gates with the last evidence delivered to the tool.
+- `PRWATCH-repeat-suppression`: Background notifications compare feedback,
+  head commit, gates and terminal outcome with the last delivered evidence.
   Feedback includes every fetched unresolved review thread, including threads
   beyond the compact PR display's five-item limit.
 
@@ -121,39 +116,42 @@ explicitly unwatched.
   A publication turn or validated ordinary
   coding turn may replace an older identity after passing checkout validation.
 - `PRWATCH-register-before-poll`: The eligible invocation atomically records
-  the PR URL and number for the Hitch UI before entering the polling loop.
+  the PR URL and number for the Hitch UI before reading the first snapshot.
 - `PRWATCH-exact-owner`: Each registration records the invoking instance and
   message index. An older instance cannot displace a newer owner or superseding
   turn, and a late result is discarded if a newer invocation has taken
   ownership, so stale polling cannot overwrite a newer PR or result.
 - `PRWATCH-publishing-display`: While a new publication turn is active, Hitch
   hides an older registered PR from that session's current UI until that exact
-  turn calls `hitch.watch_pr`. Registration then reveals the new or validated
+  turn calls `hitch.pr` with `action=watch`. Registration then reveals the new or validated
   identity.
 
 ### 3.3 Agent-Driven Follow-Up
 
 - `PRWATCH-agent-owner`: One ordinary visible coding turn publishes through
-  Codex's built-in PR capability, invokes `hitch.watch_pr`, and owns the
+  Codex's built-in PR capability, invokes `hitch.pr` with `action=watch`, and owns the
   resulting watch/fix cycle.
 - `PRWATCH-agent-decisions`: The coding agent decides whether feedback is
   valid, makes warranted changes, runs tests, commits and publishes follow-up
   changes, and chooses when to invoke the tool again.
-- `PRWATCH-continue-after-feedback`: After assessing feedback, the agent checks
-  its changes through `hitch.watch_pr`. Returning `ready`, `attention`,
-  `action_required`, or `timed_out`, a tool error, and ending a turn do not stop
-  the registration. Ready means mergeable, not terminal.
-- `PRWATCH-persistent-poll`: A dedicated scheduler polls active registrations between
-  visible turns, at most once every two minutes per PR. Each observation has a
-  bounded command budget. Polling yields to active turns. Failed reads are
-  retried and do not disable watching. GitHub reads do not block worker
-  reconciliation, disk cleanup, or throttle retention.
-  New feedback or blockers resume an ordinary visible watch turn when the
-  session is idle. Polling does not consume the tool's feedback cursor.
-- `PRWATCH-explicit-unwatch`: `hitch.unwatch_pr` takes the registered full PR URL,
-  disables watching, and invalidates in-flight observations. It retains the PR
+- `PRWATCH-continue-after-feedback`: The agent can finish the turn or continue
+  working without polling or re-registering after feedback or a push. Ready,
+  pending, feedback, read failures and turn completion leave the watch active.
+- `PRWATCH-persistent-poll`: A dedicated scheduler polls active registrations
+  at most once every two minutes per PR. Failed reads are retried. GitHub reads
+  do not block worker reconciliation, disk cleanup or throttle retention.
+  Changed evidence, including readiness, is sent as a snapshot to the running
+  turn or starts an ordinary visible follow-up if idle. A queued notice is
+  acknowledged only after worker delivery. A rejected notice can be retried.
+  The agent need not call the tool to retrieve the evidence.
+- `PRWATCH-recovery`: On startup and every maintenance tick, start the PR
+  scheduler if its thread is absent or has exited. Keep a single live poller
+  per serving process. Recovery reuses stored subscriptions, delivery cursors
+  and the shared polling budget without requiring browser traffic.
+- `PRWATCH-explicit-unwatch`: `action=unwatch` takes the registered full PR URL,
+  disables watching, and invalidates in-flight observations and queued notices. It retains the PR
   display. Review-guidance turns and stale owners cannot unwatch another turn's
-  registration. `watch_pr` can reactivate a stopped registration. Replacing an
+  registration. `action=watch` can reactivate a stopped registration. Replacing an
   active PR with a different identity requires explicit unwatch first.
 - `PRWATCH-terminal-stop`: Only merged/closed observations or explicit unwatch
   disable an active subscription. Archived sessions continue observation but
@@ -161,13 +159,13 @@ explicitly unwatched.
   managed worktrees from disk cleanup until terminal or explicitly unwatched. User Stop interrupts the active
   turn; the subscription remains active.
 - `PRWATCH-terminal-delivery`: A merged/closed observation stops GitHub polling
-  but durably retains an undelivered terminal notification. The scheduler resumes
-  an ordinary visible follow-up turn with the observed outcome and instructions to
+  but durably retains an undelivered terminal notification. The scheduler sends
+  the outcome to the running turn or resumes an idle session. The agent may
   continue any work already requested by the user, including the next PR in a
   requested sequence after merge. Closure without merge does not satisfy a
   merge-dependent step. The agent decides what work remains from the conversation.
-  Successful tool delivery or notification startup acknowledges the outcome;
-  subsequent ticks do not repeat it. Busy/archived sessions, unavailable checkouts,
+  Tool delivery, worker acknowledgement or notification startup confirms delivery.
+  Subsequent ticks do not repeat it. Archived sessions, unavailable checkouts,
   and startup failures defer notification without another GitHub read. Pending
   notifications protect managed worktrees. Explicit unwatch, a replacement
   registration, or superseding user activity cancels stale notifications.
@@ -237,12 +235,12 @@ explicitly unwatched.
 ## 4. Success Criteria
 
 - `PRWATCH-accept-tool-driven`: The visible coding turn publishes the PR,
-  registers it by invoking `hitch.watch_pr`, and follows it through that tool,
+  registers it using `hitch.pr` with `action=watch` and receives updates,
   with no Hitch publication path, hidden monitor, or feedback agent.
-- `PRWATCH-accept-bounded`: Pending gates are polled inside the invocation and
-  return `timed_out` after the bounded watch window.
-- `PRWATCH-accept-agent-fix`: Actionable evidence returns to the invoking agent,
-  which can fix, test, publish, and invoke the tool again in the same turn.
+- `PRWATCH-accept-bounded`: Pending gates return a snapshot without waiting
+  for a second observation.
+- `PRWATCH-accept-agent-fix`: Actionable evidence reaches the agent, which
+  can fix, test and publish without renewing the subscription.
 - `PRWATCH-accept-safe-state`: Only the exact owning invocation updates its
   session record; review-guidance calls and stale results cannot overwrite it,
   and an ordinary coding turn cannot establish a PR without validating the
