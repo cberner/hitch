@@ -36,7 +36,6 @@ def start_maintenance_scheduler() -> bool:
         from hitch.main.runtime.host_refresh import start_host_refresh
 
         start_host_refresh()
-    pr_watch_service.start_pr_watch_scheduler()
     swarm_delivery.start_scheduler()
     return _scheduler.start(_maintenance_scheduler_loop)
 
@@ -74,6 +73,7 @@ def _maintenance_scheduler_loop() -> None:
 def _run_maintenance_scheduler_tick() -> None:
     # Recheck liveness even when no browser requests reach this host.
     _scheduler.run_tick(quota_watch.start_scheduler)
+    _scheduler.run_tick(pr_watch_service.start_pr_watch_scheduler)
     _scheduler.run_tick(_maintenance_tick)
 
 

@@ -81,7 +81,7 @@ from openai_codex.models import JsonObject, Notification
 from pydantic import BaseModel
 
 from hitch.main import swarm
-from hitch.main.models import ApprovalRequest, CodexInstance, SessionMetadata, UserInputRequest
+from hitch.main.models import ApprovalRequest, CodexInstance, SessionMetadata, SessionPullRequest, UserInputRequest
 from hitch.main.runtime import disk_cleanup
 from hitch.main.runtime.app_server_pool import open_codex_resumed
 from hitch.main.runtime.codex_events import (
@@ -1030,7 +1030,7 @@ def _drain_steer_requests(
         if isinstance(text, str) and (text.strip() or input_image_paths):
             steer_id = request.get("id")
             if (
-                isinstance(steer_id, str) and steer_id.startswith(("board-", "quota-"))
+                isinstance(steer_id, str) and steer_id.startswith(("board-", "quota-", "pr-"))
                 and not _notice_pending(instance, steer_id)
             ):
                 _append_steer_ack(control_path, steer_id, delivered=False)
@@ -1047,6 +1047,11 @@ def _notice_pending(instance: CodexInstance, steer_id: str) -> bool:
     from django.db import connection
 
     try:
+        if steer_id.startswith("pr-"):
+            return SessionPullRequest.objects.filter(
+                thread_id=instance.thread_id,
+                state__watch_notice__id=steer_id, state__watch_notice__worker=instance.pk,
+            ).exists()
         if steer_id.startswith("quota-"):
             return SessionMetadata.objects.filter(
                 thread_id=instance.thread_id, codex_archived=False,

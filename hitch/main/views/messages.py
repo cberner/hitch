@@ -458,9 +458,12 @@ def send_message(request: HttpRequest, session_id: str) -> HttpResponse:
         automatic_pr_available = bool(
             auto_pr_enabled
             and not plan_mode
-            and all(
-                thread_has_dynamic_tool(session_id, namespace="hitch", name=name)
-                for name in ("watch_pr", "unwatch_pr")
+            and (
+                thread_has_dynamic_tool(session_id, namespace="hitch", name="pr")
+                or all(
+                    thread_has_dynamic_tool(session_id, namespace="hitch", name=name)
+                    for name in ("watch_pr", "unwatch_pr")
+                )
             )
         )
         spawn_kwargs: turn_startup.TurnOptions = {

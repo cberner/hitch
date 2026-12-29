@@ -118,6 +118,34 @@ def _not_cancelled() -> bool:
     return False
 
 
+def read_once(
+    *, cwd: str, url: str, cancel_requested: Callable[[], bool] = _not_cancelled,
+) -> dict[str, Any]:
+    """Bound the entire observation without waiting for a gate to change."""
+    _raise_if_cancelled(cancel_requested)
+    try:
+        observation = observe_pr(
+            cwd=cwd, url=url,
+            command_timeout_seconds=_command_timeout_provider(
+                deadline=time.monotonic() + 60, monotonic=time.monotonic, cancel_requested=cancel_requested,
+            ),
+        )
+    except _PrWatchDeadlineError as exc:
+        raise PrWatchError("PR observation timed out") from exc
+    except _GhPrOpenError as exc:
+        raise PrWatchError(str(exc)) from exc
+    _raise_if_cancelled(cancel_requested)
+    return observation
+
+
+def snapshot(observation: dict[str, Any], *, previous_feedback_fingerprint: str = "") -> dict[str, Any]:
+    result = _watch_result(
+        observation, previous_feedback_fingerprint=previous_feedback_fingerprint,
+    ) or _result_from_observation("pending", observation)
+    result.pop("next_action")
+    return result
+
+
 def watch_pr(
     *,
     cwd: str,

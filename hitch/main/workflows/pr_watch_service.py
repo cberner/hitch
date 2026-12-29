@@ -1,11 +1,11 @@
-"""Continue registered PR watches between visible coding turns."""
+"""Continue registered PR watches during and between visible coding turns."""
 
 from __future__ import annotations
 
 import hashlib
 import logging
 import threading
-import time
+import uuid
 from pathlib import Path
 from typing import Any
 
@@ -13,14 +13,13 @@ from django.conf import settings
 from django.utils import timezone
 
 from hitch.main.models import CodexInstance, RefreshThrottle, SessionMetadata, SessionPullRequest
-from hitch.main.runtime import rate_limit, server_lifecycle
+from hitch.main.runtime import codex_pool, rate_limit, server_lifecycle
 from hitch.main.sessions import agent_tasks, turn_startup
 from hitch.main.sessions.execution_settings import PreviousTurnApproval
 from hitch.main.sessions.session_settings import _is_allowed_session_cwd
 from hitch.main.workflows import pr_tracking, pr_watch
 
 logger = logging.getLogger(__name__)
-_OBSERVATION_SECONDS = 60
 _SCHEDULER_SECONDS = 60
 _scheduler = server_lifecycle.SchedulerHandle(
     thread_name="hitch-pr-watch",
@@ -42,7 +41,7 @@ def _scheduler_loop() -> None:
 def poll_registered_prs() -> None:
     groups: dict[str, list[SessionPullRequest]] = {}
     for record in SessionPullRequest.objects.filter(state__watch_active=True):
-        if _thread_is_busy(record.thread_id):
+        if not _can_notify_running(record) and _thread_is_busy(record.thread_id):
             continue
         url = pr_tracking.pr_handoff_for_record(record)["url"].lower()
         groups.setdefault(url, []).append(record)
@@ -53,15 +52,7 @@ def poll_registered_prs() -> None:
             if rate_limit.claim(key, now=attempted):
                 # The full PR URL also works outside a checkout.
                 cwd = next((row.cwd for row in records if row.cwd and Path(row.cwd).is_dir()), ".")
-                observation = pr_watch.observe_pr(
-                    cwd=cwd,
-                    url=url,
-                    command_timeout_seconds=pr_watch._command_timeout_provider(
-                        deadline=time.monotonic() + _OBSERVATION_SECONDS,
-                        monotonic=time.monotonic,
-                        cancel_requested=lambda: False,
-                    ),
-                )
+                observation = pr_watch.read_once(cwd=cwd, url=url)
                 if settings.HITCH_HOSTS:
                     RefreshThrottle.objects.filter(key=key, attempted_at=attempted).update(pr_observation=observation)
             elif settings.HITCH_HOSTS:
@@ -92,17 +83,78 @@ def _thread_is_busy(thread_id: str) -> bool:
     return CodexInstance.objects.filter(thread_id=thread_id, status__in=CodexInstance.ACTIVE_STATUSES).exists()
 
 
+def _can_notify_running(record: SessionPullRequest) -> bool:
+    mode = record.state.get(pr_tracking.WATCH_LIVE_STATE_KEY)
+    # Give the initial tool response priority, but recover after a failed read or write.
+    return mode == "live" or (
+        mode == "starting" and timezone.now() - record.updated_at >= rate_limit.DEFAULT_MIN_INTERVAL
+    )
+
+
+def _prepare_delivery(
+    record: SessionPullRequest, registration: pr_tracking.PrWatchRegistration, required_flag: str,
+) -> bool:
+    """Reconcile any queued notice before replacing the snapshot it refers to."""
+    record.refresh_from_db()
+    if not pr_tracking._registration_owns_record(record, registration) or not record.state.get(required_flag):
+        return False
+    pending = record.state.get(pr_tracking.WATCH_NOTICE_STATE_KEY)
+    if not pending:
+        return True
+    worker = CodexInstance.objects.filter(pk=pending["worker"], thread_id=record.thread_id).first()
+    delivered = codex_pool.swarm_steer_status(worker, pending["id"]) if worker else False
+    if delivered is None:
+        return False
+    if delivered:
+        pr_tracking.acknowledge_pr_watch_result(registration, record.state[pr_watch.PR_WATCH_RESULT_STATE_KEY])
+        record.refresh_from_db()
+        return pr_tracking._registration_owns_record(record, registration) and bool(record.state.get(required_flag))
+    return True
+
+
+def _notify(
+    record: SessionPullRequest, target: turn_startup.TurnStartup | CodexInstance,
+    registration: pr_tracking.PrWatchRegistration, result: dict[str, Any],
+) -> None:
+    task = agent_tasks.pr_notice(result)
+    if isinstance(target, turn_startup.TurnStartup):
+        if _resume_watch(record, task, target):
+            pr_tracking.acknowledge_pr_watch_result(registration, result)
+        return
+    if target.status != CodexInstance.STATUS_RUNNING or target.interrupt_requested_at:
+        return
+    # Bind the queued control to the exact snapshot. Replacement and unwatch
+    # invalidate it before the worker can consume it.
+    record.refresh_from_db()
+    if not pr_tracking._registration_owns_record(record, registration):
+        return
+    notice_id = f"pr-{uuid.uuid4().hex}"
+    state = {**record.state, pr_tracking.WATCH_NOTICE_STATE_KEY: {"worker": target.pk, "id": notice_id}}
+    if SessionPullRequest.objects.filter(pk=record.pk, state=record.state).update(state=state):
+        codex_pool.steer_instance(
+            target.pk, expected_thread_id=record.thread_id, prompt=task.prompt, swarm_id=notice_id,
+        )
+
+
 def _record_observation(record: SessionPullRequest, observation: dict[str, Any]) -> None:
     registration = pr_tracking.registration_for_record(record)
-    with turn_startup.claim(record.thread_id, blocking=False) as startup:
-        if startup is None:
+    with turn_startup.claim_or_active(record.thread_id, blocking=False) as startup:
+        if startup is None or (isinstance(startup, CodexInstance) and not _can_notify_running(record)):
             return
-        record.refresh_from_db()
-        if (
-            not pr_tracking._registration_owns_record(record, registration)
-            or record.state.get(pr_tracking.WATCH_ACTIVE_STATE_KEY) is not True
-        ):
+        if not _prepare_delivery(record, registration, pr_tracking.WATCH_ACTIVE_STATE_KEY):
             return
+        if pr_tracking.WATCH_LIVE_STATE_KEY in record.state:
+            snapshot = pr_watch.snapshot(
+                observation, previous_feedback_fingerprint=pr_tracking._previous_feedback_fingerprint(record),
+            )
+            pr_tracking.record_pr_watch_result(registration, snapshot, delivered=False)
+            if (
+                snapshot["status"] != "terminal"
+                and pr_watch.event_fingerprint(snapshot) != record.state.get(pr_tracking.WATCH_DELIVERED_STATE_KEY)
+            ):
+                _notify(record, startup, registration, snapshot)
+            return
+        assert isinstance(startup, turn_startup.TurnStartup)
         result = pr_watch._watch_result(
             observation,
             previous_feedback_fingerprint=pr_tracking._previous_feedback_fingerprint(record),
@@ -119,14 +171,10 @@ def _record_observation(record: SessionPullRequest, observation: dict[str, Any])
 
 def _deliver_terminal(record: SessionPullRequest) -> None:
     registration = pr_tracking.registration_for_record(record)
-    with turn_startup.claim(record.thread_id, blocking=False) as startup:
-        if startup is None:
+    with turn_startup.claim_or_active(record.thread_id, blocking=False) as startup:
+        if startup is None or (isinstance(startup, CodexInstance) and not _can_notify_running(record)):
             return
-        record.refresh_from_db()
-        if (
-            not pr_tracking._registration_owns_record(record, registration)
-            or record.state.get(pr_tracking.WATCH_TERMINAL_PENDING_STATE_KEY) is not True
-        ):
+        if not _prepare_delivery(record, registration, pr_tracking.WATCH_TERMINAL_PENDING_STATE_KEY):
             return
         newer = CodexInstance.objects.filter(
             thread_id=record.thread_id,
@@ -136,6 +184,10 @@ def _deliver_terminal(record: SessionPullRequest) -> None:
             pr_tracking.supersede_pr_after_turn(newer)
             return
         result = record.state[pr_watch.PR_WATCH_RESULT_STATE_KEY]
+        if pr_tracking.WATCH_LIVE_STATE_KEY in record.state:
+            _notify(record, startup, registration, result)
+            return
+        assert isinstance(startup, turn_startup.TurnStartup)
         handoff = pr_tracking.pr_handoff_for_record(record)
         task = agent_tasks.terminal_pr_task(handoff["url"], merged=pr_tracking._pr_handoff_is_merged(handoff))
         if _resume_watch(record, task, startup):
