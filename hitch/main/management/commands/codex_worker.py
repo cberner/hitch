@@ -81,7 +81,7 @@ from openai_codex.models import JsonObject, Notification
 from pydantic import BaseModel
 
 from hitch.main import swarm
-from hitch.main.models import ApprovalRequest, CodexInstance, UserInputRequest
+from hitch.main.models import ApprovalRequest, CodexInstance, SessionMetadata, UserInputRequest
 from hitch.main.runtime import disk_cleanup
 from hitch.main.runtime.app_server_pool import open_codex_resumed
 from hitch.main.runtime.codex_events import (
@@ -1029,7 +1029,10 @@ def _drain_steer_requests(
         input_image_paths = _control_input_image_paths(request.get("inputImagePaths"))
         if isinstance(text, str) and (text.strip() or input_image_paths):
             steer_id = request.get("id")
-            if isinstance(steer_id, str) and steer_id.startswith("board-") and not _notice_pending(instance, steer_id):
+            if (
+                isinstance(steer_id, str) and steer_id.startswith(("board-", "quota-"))
+                and not _notice_pending(instance, steer_id)
+            ):
                 _append_steer_ack(control_path, steer_id, delivered=False)
                 continue
             sent = _try_steer(turn, text, input_image_paths=input_image_paths)
@@ -1044,13 +1047,18 @@ def _notice_pending(instance: CodexInstance, steer_id: str) -> bool:
     from django.db import connection
 
     try:
+        if steer_id.startswith("quota-"):
+            return SessionMetadata.objects.filter(
+                thread_id=instance.thread_id, codex_archived=False,
+                quota_watch__pending__id=steer_id, quota_watch__pending__worker=instance.pk,
+            ).exists()
         _, subscription_id, through = steer_id.split("-")
         return swarm.pending_board_notices().filter(
             pk=int(subscription_id), recipient__thread_id=instance.thread_id, steer_instance=instance,
             steer_through_id=int(through), after_id__lt=int(through),
         ).exists()
     except Exception as exc:
-        _worker_log(instance.pk, f"Cannot verify board notice {steer_id}: {exc}")
+        _worker_log(instance.pk, f"Cannot verify notice {steer_id}: {exc}")
         return False
     finally:
         connection.close()

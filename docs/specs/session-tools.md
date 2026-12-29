@@ -13,10 +13,10 @@ the same tool set; retired background roles are removed.
   `hitch.dm` as described in the [Swarm spec](swarm.md). Existing threads keep
   their original immutable tool registration.
 
-- `SESSIONTOOLS-quota-registration`: Newly created visible coding sessions
-  register `hitch.get_codex_quota`, with no arguments. Existing threads need a
-  new session because dynamic tool registration is immutable.
-- `SESSIONTOOLS-quota-fresh`: Every invocation synchronously requests
+- `SESSIONTOOLS-quota-registration`: New coding sessions register `hitch.quota`
+  with a single required `action` of `get`, `watch` or `unwatch`. Existing
+  threads retain their no-argument `hitch.get_codex_quota` as a fresh `get`.
+- `SESSIONTOOLS-quota-fresh`: Each `get` and initial or repeated `watch` synchronously requests
   `account/rateLimits/read` through a separate app-server transport. It must
   bypass Hitch's quota caches, background refresh, and refresh throttles, and
   must never fall back to cached data after an error.
@@ -26,10 +26,30 @@ the same tool set; retired background roles are removed.
   `remaining_percent` (clamped to 0–100), `window_duration_mins`, and `resets_at`
   (Unix seconds). Missing windows and reset times remain null, never inferred
   as unlimited quota. Missing both windows or a failed request returns an error.
-- `SESSIONTOOLS-quota-stopping`: The tool description tells agents to recheck
-  quota during work governed by a user's quota threshold and stop when that
-  threshold is reached. A failed check leaves quota unknown. This is a polling
-  tool, not an automatic hard cap on usage between checks.
+- `SESSIONTOOLS-quota-watch`: A successful `watch` returns the fresh result
+  with `watching: true` and sets the current session's baseline. Repeating it
+  replaces the baseline. The subscription persists across turns and restarts.
+  `unwatch` is idempotent, cancels queued notices, and returns `watching: false`
+  without a quota read. `get` leaves subscriptions unchanged.
+- `SESSIONTOOLS-quota-poll`: Each host samples its own account once every
+  60 seconds while any subscribed sessions are running. Share that read
+  across projects and workers. Skip idle, stopping and archived sessions.
+  Only steer running turns. Never start a turn to deliver a quota notice.
+- `SESSIONTOOLS-quota-recovery`: A failed poll or database connection cleanup
+  must leave later checks scheduled. Each host's maintenance loop checks the
+  quota thread on every tick and replaces it if it exited. Recovery uses the
+  saved subscriptions and the existing per-host polling budget.
+- `SESSIONTOOLS-quota-notice`: Send one notice when either remaining percentage
+  falls by at least one point, combining changes to both windows and any
+  multi-point drop since the previous observation. On resume compare with
+  the last baseline, without replaying intermediate changes. Increases
+  silently reset the baseline. Report missing or restored windows and warn
+  once per outage when a read fails. Retry rejected notices against the latest
+  observation without duplicating outstanding steering requests.
+- `SESSIONTOOLS-quota-stopping`: The tool description guides agents to watch
+  quota during quota-bounded work, stop at the user's threshold and unwatch
+  when done. Missing data leaves quota unknown. An agent can cross a threshold
+  between checks. Hitch does not automatically interrupt the turn.
 - `SESSIONTOOLS-session` New coding sessions register `hitch.session` with
   `list`, `read`, `get_worktree`, and `rename` actions. Older threads retain
   their standalone `hitch.rename_session` registration and can still rename.
@@ -67,9 +87,12 @@ the same tool set; retired background roles are removed.
 
 ## 3. Success Criteria
 
-- `SESSIONTOOLS-quota-success`: Consecutive calls issue separate backend
+- `SESSIONTOOLS-quota-success`: Consecutive `get` calls issue separate backend
   requests and reflect changed quota even when Hitch has cached a different
   value. A subsequent failed fetch returns an error without the earlier quota.
+- `SESSIONTOOLS-quota-sharing`: Two running subscribers on a host share one
+  background read per minute. A decline reaches both, unchanged values are
+  silent, and unsubscribing one leaves the other active.
 - `SESSIONTOOLS-rename-success`: Calling `hitch.session` with `action=rename`
   and a valid name changes the invoking session's persisted and cached names.
 - `SESSIONTOOLS-rename-validation`: Invalid names fail without attempting a

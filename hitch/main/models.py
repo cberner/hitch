@@ -160,6 +160,7 @@ class SessionMetadata(HostOwned):
     promoted = models.BooleanField(default=False)
     codex_thread_source = models.CharField(max_length=64, blank=True, default="")
     codex_last_synced_at = models.DateTimeField(null=True, blank=True, db_index=True)
+    quota_watch = models.JSONField(null=True, blank=True)
     usage_last_checked_at = models.DateTimeField(null=True, blank=True, db_index=True)
     derived_stage = models.CharField(max_length=32, blank=True, default="", db_index=True)
     derived_stage_source_mtime_ns = models.PositiveBigIntegerField(default=0)
