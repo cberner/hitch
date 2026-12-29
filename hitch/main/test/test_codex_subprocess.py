@@ -456,44 +456,30 @@ class SpawnNewSessionTests(TestCase):
             approval_mode=None,
         )
 
-    @patch("hitch.main.runtime.codex_pool._launch_worker_process")
+    @override_settings(CODEX_WORKER_ISOLATION="systemd")
+    @patch("hitch.main.runtime.systemd_isolation._systemd_run_for_isolation", return_value="systemd-run")
+    @patch("hitch.main.runtime.systemd_isolation._launch_systemd_worker")
     @patch("hitch.main.runtime.codex_pool.Codex")
-    def test_systemd_post_launch_pid_write_does_not_clobber_worker_pid(
-        self, mock_codex: MagicMock, mock_launch: MagicMock
+    def test_scope_saved_before_launch_and_parent_preserves_worker_pid(
+        self, mock_codex: MagicMock, mock_launch: MagicMock, _systemd: MagicMock,
     ) -> None:
-        # Under systemd isolation the launcher can leave pid unset; the worker
-        # overwrites pid with its own real pid as its first action. If a future
-        # launch path reports a non-worker pid and the parent's post-launch
-        # write lands after the worker's, it must not clobber the real pid.
         _stub_codex_thread_start(mock_codex, "thread-scoped")
-        real_worker_pid = 4242
-        wrapper_pid = 999
 
-        def _launch(
-            *, instance_id: int, **_kwargs: object
-        ) -> codex_pool.WorkerLaunch:
-            # Simulate the worker winning the pid/status handshake race.
-            CodexInstance.objects.filter(pk=instance_id).update(
-                pid=real_worker_pid, status=CodexInstance.STATUS_RUNNING
-            )
-            return codex_pool.WorkerLaunch(
-                pid=wrapper_pid, scope_unit="hitch-codex-worker-7.service"
-            )
+        def launch(*, scope_unit: str, **_kwargs: object) -> codex_pool.WorkerLaunch:
+            worker = CodexInstance.objects.get(thread_id="thread-scoped")
+            self.assertEqual(worker.systemd_scope_unit, scope_unit)
+            # Simulate the worker winning the PID handshake race.
+            CodexInstance.objects.filter(pk=worker.pk).update(pid=4242, status=CodexInstance.STATUS_RUNNING)
+            return codex_pool.WorkerLaunch(pid=999, scope_unit=scope_unit)
 
-        mock_launch.side_effect = _launch
-
-        with (
-            _events_dir() as events_dir,
-            override_settings(CODEX_EVENTS_DIR=Path(events_dir)),
-        ):
+        mock_launch.side_effect = launch
+        with _events_dir() as events_dir, override_settings(CODEX_EVENTS_DIR=Path(events_dir)):
             instance = codex_pool.spawn_new_session(cwd="/repo", prompt="hi")
 
+        self.assertEqual(instance.pid, 4242)
         instance.refresh_from_db()
-        self.assertEqual(instance.pid, real_worker_pid)
-        self.assertEqual(
-            instance.systemd_scope_unit,
-            "hitch-codex-worker-7.service",
-        )
+        self.assertEqual(instance.pid, 4242)
+        self.assertEqual(instance.systemd_scope_unit, codex_pool._scope_unit_for_instance(instance.pk))
 
     @patch("hitch.main.runtime.codex_pool._launch_worker_process")
     @patch("hitch.main.runtime.codex_pool.Codex")
@@ -973,6 +959,16 @@ class SpawnFailureTests(TestCase):
 
 class LaunchWorkerProcessTests(TestCase):
     @override_settings(CODEX_WORKER_ISOLATION="direct")
+    def test_log_close_error_does_not_undo_launch(self) -> None:
+        with (
+            patch.object(codex_pool, "_open_worker_log_file") as open_log,
+            patch.object(codex_pool, "_popen_detached", return_value=SimpleNamespace(pid=42)),
+        ):
+            open_log.return_value.close.side_effect = OSError("close failed")
+            self.assertEqual(codex_pool._launch_worker_process(instance_id=7).pid, 42)
+            open_log.return_value.close.assert_called_once()
+
+    @override_settings(CODEX_WORKER_ISOLATION="direct")
     @patch("hitch.main.runtime.codex_pool.subprocess.Popen")
     def test_direct_launches_manage_command_in_new_session(self, mock_popen: MagicMock) -> None:
         mock_popen.return_value = SimpleNamespace(pid=999)
@@ -1127,6 +1123,21 @@ class SystemdInstallRecipeTests(SimpleTestCase):
 
 
 class LaunchWorkerProcessSystemdTests(TestCase):
+    @classmethod
+    @override
+    def setUpTestData(cls) -> None:
+        CodexInstance.objects.create(
+            pk=7, pid=0, thread_id="scoped", cwd="/repo", events_path="", status=CodexInstance.STATUS_STARTING,
+        )
+
+    @override_settings(CODEX_WORKER_ISOLATION="systemd")
+    @patch("hitch.main.runtime.systemd_isolation._systemd_run_for_isolation", return_value="systemd-run")
+    def test_systemd_does_not_launch_without_starting_row(self, _systemd: MagicMock) -> None:
+        with patch.object(systemd_isolation, "_launch_systemd_worker") as launch:
+            with self.assertRaisesRegex(RuntimeError, "no longer starting"):
+                codex_pool._launch_worker_process(instance_id=8)
+            launch.assert_not_called()
+
     @override_settings(
         CODEX_WORKER_ISOLATION="systemd",
         CODEX_WORKER_MEMORY_HIGH="4G",

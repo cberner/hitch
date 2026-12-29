@@ -32,6 +32,11 @@ space used by repetitive reasoning, command, file-change, and web-search activit
   checkout protected by their parent.
   Unresolvable paths are ineligible for removal; startup must fail if it cannot
   resolve a required checkout lease.
+- `ST-launch-cleanup`: A new session can discard its managed worktree,
+  branch and uploads on launch failure. Once the worker launches, it owns
+  these resources. Record the systemd unit before starting its service.
+  A failure to save or refresh the initial PID in the parent must leave the
+  session active and its resources intact. The worker claims its own PID.
 - `ST-shared-assets`: Session styles and scripts load as external shared assets.
   Browsers must revalidate them on reuse; validators cover the current complete
   rendered content, including shared snippets. Session-specific configuration

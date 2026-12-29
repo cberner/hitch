@@ -27,6 +27,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import uuid
@@ -1719,26 +1720,19 @@ def _spawn_worker(
         _record_session_activity(instance)
         cleanup_input_images_for(instance)
         raise
+    # Launch transfers ownership of the checkout and uploads to the worker.
+    # Never send a live worker back through the caller's failure cleanup.
+    instance.systemd_scope_unit = getattr(launch, "scope_unit", "")
     launch_pid = getattr(launch, "pid", 0)
-    scope_unit = getattr(launch, "scope_unit", "")
-    if scope_unit:
-        # The worker never touches systemd_scope_unit, so the parent owns it
-        # outright; force-kill escalation needs the systemd unit name.
-        instance.systemd_scope_unit = scope_unit
-        instance.save(update_fields=["systemd_scope_unit"])
     if launch_pid > 0:
-        # The worker's first action is to overwrite pid with its own real pid.
-        # Under direct isolation launch_pid is already the worker. Systemd
-        # isolation returns pid=0 and relies on the worker's own first write,
-        # so a webserver restart never leaves the row aimed at a systemd-run
-        # client process.
-        claimed = CodexInstance.objects.filter(pk=instance.pk, pid=0).update(
-            pid=launch_pid
-        )
-        if claimed:
-            instance.pid = launch_pid
-        else:
-            instance.refresh_from_db(fields=["pid"])
+        # The worker also claims its own PID. A late parent must not overwrite it.
+        try:
+            if CodexInstance.objects.filter(pk=instance.pk, pid=0).update(pid=launch_pid):
+                instance.pid = launch_pid
+            else:
+                instance.refresh_from_db(fields=["pid"])
+        except Exception:
+            logger.exception("Failed to record initial PID for launched worker %s", instance.pk)
     launch_proc = getattr(launch, "proc", None)
     if isinstance(launch_proc, subprocess.Popen):
         _track_worker_process(instance.pk, cast(subprocess.Popen[bytes], launch_proc))
@@ -1779,44 +1773,49 @@ def _launch_worker_process(
     )
 
     requested_isolation = _worker_isolation()
-    worker_log = _open_worker_log_file(instance_id)
-    try:
-        stderr: Any = worker_log if worker_log is not None else subprocess.DEVNULL
-        if requested_isolation == _WORKER_ISOLATION_DIRECT:
-            proc = _popen_detached(argv, env=env, stderr=stderr)
-            return WorkerLaunch(pid=proc.pid, proc=proc)
-        if requested_isolation not in (
-            _WORKER_ISOLATION_AUTO,
-            _WORKER_ISOLATION_SYSTEMD,
-        ):
-            raise ValueError(f"invalid CODEX_WORKER_ISOLATION: {requested_isolation!r}")
+    if requested_isolation == _WORKER_ISOLATION_DIRECT:
+        systemd_run = None
+    elif requested_isolation in (_WORKER_ISOLATION_AUTO, _WORKER_ISOLATION_SYSTEMD):
         systemd_run = systemd_isolation._systemd_run_for_isolation(requested_isolation)
+    else:
+        raise ValueError(f"invalid CODEX_WORKER_ISOLATION: {requested_isolation!r}")
+
+    worker_log = _open_worker_log_file(instance_id, capture_errors=systemd_run is not None)
+    try:
         if systemd_run is None:
+            stderr = worker_log if worker_log is not None else subprocess.DEVNULL
             proc = _popen_detached(argv, env=env, stderr=stderr)
             return WorkerLaunch(pid=proc.pid, proc=proc)
+        assert worker_log is not None
+        # Stop and reconciliation need the unit as soon as the child claims its PID.
+        scope_unit = _scope_unit_for_instance(instance_id)
+        if not CodexInstance.objects.filter(pk=instance_id, status=CodexInstance.STATUS_STARTING).update(
+            systemd_scope_unit=scope_unit,
+        ):
+            raise RuntimeError(f"Worker {instance_id} is no longer starting")
         return systemd_isolation._launch_systemd_worker(
             systemd_run=systemd_run,
-            scope_unit=_scope_unit_for_instance(instance_id),
+            scope_unit=scope_unit,
             worker_argv=argv,
             env=env,
-            stderr=stderr,
-            stderr_capture=worker_log,
+            stderr=worker_log,
         )
     finally:
         if worker_log is not None:
-            worker_log.close()
+            with contextlib.suppress(OSError):
+                worker_log.close()
 
 
-def _open_worker_log_file(instance_id: int) -> BinaryIO | None:
+def _open_worker_log_file(instance_id: int, *, capture_errors: bool) -> BinaryIO | None:
     if not worker_log_io_enabled():
-        return None
+        return tempfile.TemporaryFile() if capture_errors else None
     try:
         log_path = worker_log_path(instance_id)
         log_path.parent.mkdir(parents=True, exist_ok=True)
         log_file = log_path.open("a+b", buffering=0)
     except OSError:
         logger.exception("failed to open Codex worker log for instance %s", instance_id)
-        return None
+        return tempfile.TemporaryFile() if capture_errors else None
     _write_worker_log_marker(log_file, f"launcher pid={os.getpid()} starting worker")
     return log_file
 
