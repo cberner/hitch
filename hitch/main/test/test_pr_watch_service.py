@@ -753,12 +753,14 @@ class PersistentPrWatchTests(TestCase):
         start_watch: MagicMock,
         poll: MagicMock,
     ) -> None:
-        with patch("hitch.main.runtime.swarm_delivery.start_scheduler") as start_swarm:
-            maintenance.start_maintenance_scheduler()
-            start_swarm.assert_called_once_with()
+        maintenance.start_maintenance_scheduler()
         start_maintenance.assert_called_once()
-        with patch("hitch.main.runtime.quota_watch.start_scheduler"):
+        with (
+            patch("hitch.main.runtime.quota_watch.start_scheduler"),
+            patch("hitch.main.runtime.swarm_delivery.start_scheduler") as start_swarm,
+        ):
             maintenance._run_maintenance_scheduler_tick()
+        start_swarm.assert_called_once_with()
         start_watch.assert_called_once_with(pr_watch_service._scheduler_loop)
         reconcile.assert_called_once()
         poll.assert_not_called()

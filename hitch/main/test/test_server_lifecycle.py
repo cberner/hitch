@@ -3,7 +3,7 @@ from unittest.mock import MagicMock, patch
 
 from django.test import SimpleTestCase
 
-from hitch.main.runtime import maintenance, quota_watch, server_lifecycle
+from hitch.main.runtime import maintenance, quota_watch, server_lifecycle, swarm_delivery
 from hitch.main.workflows import pr_watch_service
 
 
@@ -50,6 +50,7 @@ class SchedulerHandleTests(SimpleTestCase):
     def test_maintenance_replaces_exited_quota_thread_once(self) -> None:
         handle = server_lifecycle.SchedulerHandle(thread_name="hitch-test-quota")
         with (
+            patch.object(swarm_delivery, "start_scheduler"),
             patch.object(pr_watch_service, "start_pr_watch_scheduler"),
             patch.object(quota_watch, "_scheduler", handle),
             patch.object(quota_watch, "_loop") as target,
@@ -59,9 +60,20 @@ class SchedulerHandleTests(SimpleTestCase):
     def test_maintenance_replaces_exited_pr_thread_once(self) -> None:
         handle = server_lifecycle.SchedulerHandle(thread_name="hitch-test-pr")
         with (
+            patch.object(swarm_delivery, "start_scheduler"),
             patch.object(quota_watch, "start_scheduler"),
             patch.object(pr_watch_service, "_scheduler", handle),
             patch.object(pr_watch_service, "_scheduler_loop") as target,
+        ):
+            self._assert_thread_recovery(handle, target)
+
+    def test_maintenance_replaces_exited_swarm_thread_once(self) -> None:
+        handle = server_lifecycle.SchedulerHandle(thread_name="hitch-test-swarm")
+        with (
+            patch.object(pr_watch_service, "start_pr_watch_scheduler"),
+            patch.object(quota_watch, "start_scheduler"),
+            patch.object(swarm_delivery, "_scheduler", handle),
+            patch.object(swarm_delivery, "_loop") as target,
         ):
             self._assert_thread_recovery(handle, target)
 
