@@ -47,6 +47,10 @@ contact individual sessions. Users can follow these conversations in Swarm.
   without resending an outstanding request to the same worker.
   Retry busy sessions in order. Never unarchive a session or deliver
   outside the original project.
+- `SWARM-recovery` starts the delivery thread on the first maintenance tick
+  and replaces it on a later tick if it exits. Keep one live delivery thread
+  per serving process. Resume pending DMs and board notices from stored
+  delivery state without waiting for a browser request.
 - `SWARM-tab` shows boards, DMs, and archives from visible projects,
   with sender links, timestamps, and pending delivery indicators. The
   tab is read-only and refreshes the latest page automatically. The list,
