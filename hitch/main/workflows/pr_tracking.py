@@ -362,6 +362,15 @@ def unwatch_pr(*, thread_id: str, instance_id: int, requested_pr: dict[str, Any]
     return {"status": "unwatched", "pr": pr_handoff_for_record(record), "summary": "PR watching stopped."}
 
 
+def cached_pr_snapshot(*, thread_id: str, requested_pr: dict[str, Any]) -> dict[str, Any]:
+    record = SessionPullRequest.objects.filter(thread_id=thread_id).first()
+    if record and record.is_current:
+        result = record.state.get(pr_watch.PR_WATCH_RESULT_STATE_KEY)
+        if isinstance(result, dict) and pr_watch.pr_identity_matches(result.get("pr") or {}, requested_pr):
+            return {**result, "watching": bool(record.state.get(WATCH_ACTIVE_STATE_KEY))}
+    raise pr_watch.PrWatchError("No cached snapshot for this PR in this session. Use action=get for a fresh read.")
+
+
 def previous_event_fingerprint(registration: PrWatchRegistration | None) -> str:
     if registration is None:
         return ""

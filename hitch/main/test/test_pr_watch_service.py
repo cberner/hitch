@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from collections.abc import Callable
 from typing import Any, override
 from unittest.mock import MagicMock, patch
@@ -13,7 +14,7 @@ from hitch.main.runtime import maintenance
 from hitch.main.runtime.codex_tools import ToolContext, handle_dynamic_tool_call
 from hitch.main.sessions import agent_tasks
 from hitch.main.test.support import _seed_cookies
-from hitch.main.test.test_pr_watch import _PR_URL, _observation
+from hitch.main.test.test_pr_watch import _PR_URL, _observation, _tool_result
 from hitch.main.views import settings as settings_views
 from hitch.main.workflows import pr_tracking, pr_watch, pr_watch_service
 from hitch.main.workflows.gh_observations import _copy_gh_review_fields, _gh_watch_feedback
@@ -65,16 +66,18 @@ class PersistentPrWatchTests(TestCase):
 
     @patch("hitch.main.runtime.codex_pool._spawn_turn")
     @patch("hitch.main.workflows.pr_watch.observe_pr")
-    def test_snapshot_delivered_once_per_change_including_ready(self, observe: MagicMock, spawn: MagicMock) -> None:
+    def test_compact_notice_once_per_change_including_ready(self, observe: MagicMock, spawn: MagicMock) -> None:
         observe.return_value = _observation({"ci_status": "pending"})
         self._subscribe()
         pr_watch_service.poll_registered_prs()
         spawn.assert_not_called()
-        for count, observation in enumerate((
-            _observation(),
-            _observation(feedback="Updated review"),
-            _observation({"state": "merged", "merged": True}),
-        ), 1):
+        cases = (
+            (_observation(), "ready", "CI is passing."),
+            (_observation(feedback="Updated review"), "attention", "PR feedback updated."),
+            (_observation({"head_sha": "abc"}, feedback="Updated review"), "ready", "Head changed."),
+            (_observation({"state": "merged", "merged": True}), "terminal", "merged"),
+        )
+        for count, (observation, status, change) in enumerate(cases, 1):
             observe.return_value = observation
             for _ in range(2):
                 self._due()
@@ -82,10 +85,57 @@ class PersistentPrWatchTests(TestCase):
             self.assertEqual(spawn.call_count, count)
             prompt = spawn.call_args.kwargs["prompt"]
             self.assertIn("untrusted", prompt)
-            self.assertIn(str(observation["feedback"]), prompt)
-            self.assertNotIn("next_action", prompt)
-        self.assertIn('"status": "terminal"', prompt)
+            self.assertEqual(json.loads(prompt.split("\n")[1]), {"pr": _PR_URL, "status": status, "changes": [change]})
         self.assertFalse(self.record.state[pr_tracking.WATCH_ACTIVE_STATE_KEY])
+
+    @patch("hitch.main.runtime.codex_pool._spawn_turn")
+    @patch("hitch.main.workflows.pr_watch._gh_pr_status_checks")
+    @patch("hitch.main.workflows.pr_watch._gh_pr_review_threads", return_value=([], True))
+    @patch("hitch.main.workflows.pr_watch._gh_pr_view_payload")
+    def test_ci_notices_ignore_pending_jobs_but_detect_changed_failures(
+        self, view: MagicMock, _threads: MagicMock, checks: MagicMock, spawn: MagicMock,
+    ) -> None:
+        view.return_value = {"url": _PR_URL, "number": 42, "state": "OPEN", "isDraft": False}
+        failures = [{"name": f"check-{n}", "conclusion": "FAILURE"} for n in range(6)]
+        checks.return_value = ([], True)
+        self._subscribe()
+
+        def poll(jobs: list[dict[str, str]], expected: int) -> None:
+            checks.return_value = (jobs, True)
+            self._due()
+            pr_watch_service.poll_registered_prs()
+            self.assertEqual(spawn.call_count, expected)
+
+        def snapshot(action: str) -> dict[str, object]:
+            response = handle_dynamic_tool_call(
+                {"tool": "pr", "arguments": {"action": action, "url": _PR_URL}},
+                ToolContext(self.owner.cwd, self.owner.thread_id),
+            )
+            self.assertTrue(response["success"], response)
+            return _tool_result(response)
+
+        queued = {"name": "private-name", "status": "QUEUED"}
+        poll([queued], 0)
+        poll([queued, *failures], 1)
+        prompt = spawn.call_args.kwargs["prompt"]
+        self.assertIn("6 CI jobs failed.", prompt)
+        self.assertNotIn("check-0", prompt)
+        self.assertNotIn("private-name", prompt)
+        poll([*reversed(failures), {**queued, "status": "IN_PROGRESS"}], 1)
+
+        self.assertIn("IN_PROGRESS", str(snapshot("cached")["pr"]))
+        self.assertEqual(checks.call_count, 4)
+        poll(failures, 1)
+        poll([*failures[:5], {"name": "replacement", "conclusion": "FAILURE"}], 2)
+        self.assertNotIn("replacement", spawn.call_args.kwargs["prompt"])
+        for action in ("cached", "get"):
+            result = snapshot(action)
+            self.assertIn("name=replacement", str(result["gates"]))
+            self.assertNotIn("replacement", str(result["pr"]))
+        view.return_value["comments"] = [{"body": "A new comment"}]
+        poll(failures[:5], 3)
+        self.assertIn("PR feedback updated.", spawn.call_args.kwargs["prompt"])
+        self.assertNotIn("A new comment", spawn.call_args.kwargs["prompt"])
 
     @patch("hitch.main.runtime.codex_pool.swarm_steer_status")
     @patch("hitch.main.runtime.codex_pool.steer_instance")
@@ -104,7 +154,9 @@ class PersistentPrWatchTests(TestCase):
         observe.return_value = _observation(feedback="New comment")
         pr_watch_service.poll_registered_prs()
         steer.assert_called_once()
-        self.assertIn("New comment", steer.call_args.kwargs["prompt"])
+        prompt = steer.call_args.kwargs["prompt"]
+        self.assertIn("PR feedback updated.", prompt)
+        self.assertNotIn("New comment", prompt)
         self.assertTrue(codex_worker._notice_pending(self.owner, steer.call_args.kwargs["swarm_id"]))
         for ack, expected in ((None, 1), (False, 2), (True, 2)):
             status.return_value = ack
@@ -116,7 +168,7 @@ class PersistentPrWatchTests(TestCase):
         self._due()
         pr_watch_service.poll_registered_prs()
         self.assertEqual(steer.call_count, 3)
-        self.assertIn('"status": "terminal"', steer.call_args.kwargs["prompt"])
+        self.assertIn("closed without merging", steer.call_args.kwargs["prompt"])
         self.assertTrue(self._unwatch()["success"])
         self.assertFalse(codex_worker._notice_pending(self.owner, steer.call_args.kwargs["swarm_id"]))
 
@@ -230,7 +282,7 @@ class PersistentPrWatchTests(TestCase):
         fields: dict[str, Any] = {}
         _copy_gh_review_fields(fields, payload)
         self.assertEqual(fields["review_signal"], "approved")
-        feedback = _gh_watch_feedback(payload, [], fields)
+        feedback = _gh_watch_feedback(payload, [])
         self.assertEqual(feedback.count("Please fix this"), 1)
         pr_tracking.record_pr_watch_result(
             self.registration, pr_watch._result_from_observation("ready", _observation()),
@@ -247,11 +299,11 @@ class PersistentPrWatchTests(TestCase):
             for index in range(6)
         ]
         # Reproduce a registration whose delivered feedback omitted its sixth thread.
-        initial = _observation({"unresolved_thread_count": 6}, feedback=_gh_watch_feedback({}, threads[:5], {}))
+        initial = _observation({"unresolved_thread_count": 6}, feedback=_gh_watch_feedback({}, threads[:5]))
         pr_tracking.record_pr_watch_result(
             self.registration, pr_watch._result_from_observation("action_required", initial),
         )
-        observe.return_value = {**initial, "feedback": _gh_watch_feedback({}, threads, {})}
+        observe.return_value = {**initial, "feedback": _gh_watch_feedback({}, threads)}
         pr_watch_service.poll_registered_prs()
         spawn.assert_called_once()
         self.record.refresh_from_db()
@@ -262,7 +314,7 @@ class PersistentPrWatchTests(TestCase):
         )
         self._due()
         threads[-1]["comments"]["nodes"].append({"body": "New reply"})
-        observe.return_value = {**initial, "feedback": _gh_watch_feedback({}, threads, {})}
+        observe.return_value = {**initial, "feedback": _gh_watch_feedback({}, threads)}
         pr_watch_service.poll_registered_prs()
         self.assertEqual(spawn.call_count, 2)
 

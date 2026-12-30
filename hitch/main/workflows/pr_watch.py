@@ -406,10 +406,10 @@ def observation_from_gh(
     )
 
     compact_pr = _compact_pr_handoff(pr)
-    gates = _evaluate_pr_gates(compact_pr)
+    gates = _evaluate_pr_gates(pr)
     return {
         "summary": _gh_watch_summary(gates, compact_pr),
-        "feedback": _gh_watch_feedback(payload, review_threads, compact_pr),
+        "feedback": _gh_watch_feedback(payload, review_threads),
         "pr": compact_pr,
         "gates": gates,
         "blockers": _gh_watch_blockers(gates),
@@ -603,13 +603,35 @@ def _watch_next_action(status: str) -> str:
     )
 
 
+def _event_gate(gate: dict[str, Any]) -> dict[str, Any]:
+    # Pending job details and availability can change without a CI gate transition.
+    if gate.get("key") == "ci" and gate.get("status") == "pending":
+        return {**gate, "summary": "CI is still running."}
+    return gate
+
+
+def notice_changes(result: dict[str, Any], previous: dict[str, Any]) -> list[str]:
+    """Describe changes using only Hitch-generated text, never GitHub bodies or job names."""
+    changes = []
+    if previous and result["pr"].get("head_sha") != previous["pr"].get("head_sha"):
+        changes.append("Head changed.")
+    if result["feedback"] != previous.get("feedback", ""):
+        changes.append("PR feedback updated." if result["feedback"] else "PR feedback cleared.")
+    old_gates = {gate["key"]: _event_gate(gate) for gate in previous.get("gates", [])}
+    changes.extend(
+        gate["summary"] for gate in result["gates"]
+        if _event_gate(gate) != old_gates.get(gate["key"])
+    )
+    return changes
+
+
 def event_fingerprint(observation: dict[str, Any]) -> str:
     """Identify assessable changes, excluding observation timestamps."""
     pr = observation.get("pr") or {}
     evidence = {
         "feedback": observation.get("feedback", ""),
         "head": pr.get("head_sha", ""),
-        "gates": observation.get("gates", []),
+        "gates": [_event_gate(gate) for gate in observation.get("gates", [])],
     }
     if _pr_handoff_is_terminal(pr):
         merged = pr.get("merged") or pr.get("merged_at") or str(pr.get("state", "")).lower() == "merged"

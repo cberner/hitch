@@ -116,7 +116,15 @@ def _notify(
     record: SessionPullRequest, target: turn_startup.TurnStartup | CodexInstance,
     registration: pr_tracking.PrWatchRegistration, result: dict[str, Any],
 ) -> None:
-    task = agent_tasks.pr_notice(result)
+    if result["status"] == "terminal":
+        changes = ["merged" if pr_tracking._pr_handoff_is_merged(result["pr"]) else "closed without merging"]
+    else:
+        previous = record.state.get(pr_watch.PR_WATCH_RESULT_STATE_KEY, {})
+        # A failed delivery may have replaced the last acknowledged snapshot.
+        if pr_watch.event_fingerprint(previous) != record.state.get(pr_tracking.WATCH_DELIVERED_STATE_KEY):
+            previous = {}
+        changes = pr_watch.notice_changes(result, previous)
+    task = agent_tasks.pr_notice(result["pr"]["url"], result["status"], changes)
     if isinstance(target, turn_startup.TurnStartup):
         if _resume_watch(record, task, target):
             pr_tracking.acknowledge_pr_watch_result(registration, result)
