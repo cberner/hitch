@@ -317,7 +317,7 @@ class PrWatchToolTests(TestCase):
         spec = next(spec for spec in specs if spec["name"] == "pr")
         self.assertEqual(spec["namespace"], "hitch")
         self.assertEqual(spec["inputSchema"]["required"], ["action", "url"])
-        self.assertEqual(spec["inputSchema"]["properties"]["action"]["enum"], ["get", "watch", "unwatch"])
+        self.assertEqual(spec["inputSchema"]["properties"]["action"]["enum"], ["get", "cached", "watch", "unwatch"])
         for args in ({"url": _PR_URL}, {"action": "watch"}, {"action": "wait", "url": _PR_URL},
                      {"action": "watch", "url": _PR_URL, "poll": True}):
             response = handle_dynamic_tool_call({"tool": "pr", "arguments": args}, ToolContext(self.cwd, "main"))
@@ -326,9 +326,9 @@ class PrWatchToolTests(TestCase):
     @patch("hitch.main.workflows.pr_watch.validate_published_pr_checkout")
     @patch("hitch.main.workflows.pr_watch.observe_pr")
     def test_pr_actions_return_one_snapshot_without_waiting(self, observe: MagicMock, validate: MagicMock) -> None:
-        def call(action: str, kind: str = "") -> dict[str, object]:
+        def call(action: str, kind: str = "", *, url: str = _PR_URL) -> dict[str, object]:
             response = handle_dynamic_tool_call(
-                {"tool": "pr", "arguments": {"action": action, "url": _PR_URL}},
+                {"tool": "pr", "arguments": {"action": action, "url": url}},
                 ToolContext(self.cwd, "main", instance_id=7, agent_kind=kind),
             )
             self.assertTrue(response["success"], response)
@@ -349,9 +349,17 @@ class PrWatchToolTests(TestCase):
         validate.assert_called_once_with(cwd=self.cwd, url=_PR_URL)
         record = SessionPullRequest.objects.get(thread_id="main")
         self.assertEqual(record.state[pr_watch.PR_WATCH_RESULT_STATE_KEY], result)
+        self.assertEqual(call("cached"), result)
+        self.assertEqual(call("cached", url="https://github.com/OpenAI/Hitch/pull/42"), result)
+        for thread, url in (("other", _PR_URL), ("main", _PR_URL + "1"), ("main", _PR_URL.replace("hitch", "other"))):
+            response = handle_dynamic_tool_call(
+                {"tool": "pr", "arguments": {"action": "cached", "url": url}}, ToolContext(self.cwd, thread),
+            )
+            self.assertFalse(response["success"])
         self.assertEqual(call("get")["status"], "terminal")
         self.assertEqual(SessionPullRequest.objects.get(pk=record.pk).state, record.state)
         self.assertFalse(call("unwatch")["watching"])
+        self.assertFalse(call("cached")["watching"])
         record.refresh_from_db()
         self.assertFalse(record.state[pr_tracking.WATCH_ACTIVE_STATE_KEY])
         self.assertEqual(observe.call_count, 4)

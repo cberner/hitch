@@ -49,9 +49,14 @@ explicitly unwatched.
 ### 3.1 Tool Availability and Contract
 
 - `PRWATCH-tool-registration`: Visible coding sessions register `hitch.pr` with
-  required `action` and `url` arguments. Actions match `hitch.quota`.
+  required `action` and `url` arguments.
   - `get` returns a fresh observation without registering, changing delivery
     cursors, updating the display or triggering Auto-pull.
+  - `cached` returns the latest stored snapshot and current subscription flag
+    for this session's current PR, matching by case-insensitive repository
+    name and PR number as in `watch`. It makes no GitHub request, changes
+    no state and fails if no matching snapshot exists. The snapshot may have
+    advanced since the notification. Earlier tool schemas can still use `get`.
   - `watch` registers the session and returns one fresh observation with
     `watching` indicating whether the subscription remains active.
   - `unwatch` cancels the subscription without reading GitHub and returns
@@ -61,10 +66,11 @@ explicitly unwatched.
   `hitch.unwatch_pr` contract, including idle follow-up. Auto-PR requires
   the new tool or both legacy tools. Historical registrations stay inactive.
 - `PRWATCH-url-input`: Require a full GitHub pull-request URL and an existing
-  working directory for reads. Cancellation works even after checkout removal.
+  working directory for GitHub reads. Cached reads and cancellation work even
+  after checkout removal.
 - `PRWATCH-read-only`: Use non-interactive GitHub reads for PR metadata,
   review threads and status checks.
-- `PRWATCH-bounded`: Both read actions return after one observation even when
+- `PRWATCH-bounded`: Both GitHub reads return after one observation even when
   gates are pending. Each GitHub command and the entire observation are bounded.
   Dynamic watch calls leave the transport reader free to receive request
   cancellation and turn completion. Cancelled calls do not acknowledge feedback
@@ -87,10 +93,12 @@ explicitly unwatched.
 - `PRWATCH-untrusted-input`: PR comments, review bodies, thread text, and CI
   details are identified as untrusted data. The coding agent assesses them
   before acting.
-- `PRWATCH-repeat-suppression`: Background notifications compare feedback,
+- `PRWATCH-repeat-suppression`: Background notifications compare review feedback,
   head commit, gates and terminal outcome with the last delivered evidence.
-  Feedback includes every fetched unresolved review thread, including threads
-  beyond the compact PR display's five-item limit.
+  Compare all fetched unresolved threads and failed checks, including those
+  beyond the compact PR display's five-item limit. Pending job progress and
+  check ordering alone do not generate notices. The full snapshot retains
+  pending jobs in `pr` and details of every fetched failure in the CI gate.
 
 ### 3.2 Registration and Ownership
 
@@ -140,10 +148,12 @@ explicitly unwatched.
 - `PRWATCH-persistent-poll`: A dedicated scheduler polls active registrations
   at most once every two minutes per PR. Failed reads are retried. GitHub reads
   do not block worker reconciliation, disk cleanup or throttle retention.
-  Changed evidence, including readiness, is sent as a snapshot to the running
-  turn or starts an ordinary visible follow-up if idle. A queued notice is
-  acknowledged only after worker delivery. A rejected notice can be retried.
-  The agent need not call the tool to retrieve the evidence.
+  Changed evidence, including readiness, sends a compact notice to the running
+  turn or starts an ordinary visible follow-up if idle. Notices carry the PR URL,
+  status and brief Hitch-generated changes. Omit raw feedback and job metadata.
+  Distinguish merge from closure without merging. The agent decides whether
+  to retrieve details with `cached` or `get`. A queued notice is acknowledged
+  only after worker delivery. A rejected notice can be retried.
 - `PRWATCH-recovery`: On startup and every maintenance tick, start the PR
   scheduler if its thread is absent or has exited. Keep a single live poller
   per serving process. Recovery reuses stored subscriptions, delivery cursors
@@ -239,8 +249,8 @@ explicitly unwatched.
   with no Hitch publication path, hidden monitor, or feedback agent.
 - `PRWATCH-accept-bounded`: Pending gates return a snapshot without waiting
   for a second observation.
-- `PRWATCH-accept-agent-fix`: Actionable evidence reaches the agent, which
-  can fix, test and publish without renewing the subscription.
+- `PRWATCH-accept-agent-fix`: The agent can inspect actionable changes, fix,
+  test and publish without renewing the subscription.
 - `PRWATCH-accept-safe-state`: Only the exact owning invocation updates its
   session record; review-guidance calls and stale results cannot overwrite it,
   and an ordinary coding turn cannot establish a PR without validating the
