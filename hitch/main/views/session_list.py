@@ -3,14 +3,15 @@ from dataclasses import dataclass
 from typing import Any, NamedTuple
 
 from django.core.paginator import Paginator
-from django.db.models import Count, Max, Q
+from django.db import transaction
+from django.db.models import Count, Max, Q, QuerySet
 from django.http import (
     Http404,
     HttpRequest,
     HttpResponse,
     JsonResponse,
 )
-from django.shortcuts import render
+from django.shortcuts import get_object_or_404, redirect, render
 from django.template.loader import render_to_string
 from django.urls import reverse
 from django.views.decorators.http import require_http_methods
@@ -423,15 +424,29 @@ def usage_refresh(request: HttpRequest) -> HttpResponse:
     _apply_cookie_updates(response, usage_context.cookie_updates)
     return common._prevent_stale_cache(response)
 
-@require_http_methods(["GET"])
-def swarm(request: HttpRequest) -> HttpResponse:
+def _visible_swarm_boards(request: HttpRequest) -> QuerySet[SwarmBoard]:
     settings = _stored_settings(request)
     visibility = _session_project_visibility_for_settings(settings, list(Project.objects.all()))
-    boards = SwarmBoard.with_participants().select_related("project").annotate(
-        latest=Max("messages__created_at"), total=Count("messages"),
-    ).order_by("-latest", "-pk")
+    boards = SwarmBoard.with_participants()
     if visibility.project_ids is not None:
         boards = boards.filter(project_id__in=visibility.project_ids)
+    return boards
+
+
+@require_http_methods(["POST"])
+@transaction.atomic
+def archive_swarm_board(request: HttpRequest, board_id: int) -> HttpResponse:
+    board = get_object_or_404(_visible_swarm_boards(request), pk=board_id)
+    if board.can_archive_from_page:
+        board.archive()
+    return redirect(reverse("swarm", query={"board": board.pk}, fragment="conversation"))
+
+
+@require_http_methods(["GET"])
+def swarm(request: HttpRequest) -> HttpResponse:
+    boards = _visible_swarm_boards(request).select_related("project").annotate(
+        latest=Max("messages__created_at"), total=Count("messages"),
+    ).order_by("-latest", "-pk")
     channels = list(boards)
     selected = next((row for row in channels if str(row.pk) == request.GET.get("board")), None)
     if "board" in request.GET and selected is None:
@@ -447,8 +462,8 @@ def swarm(request: HttpRequest) -> HttpResponse:
         "settings_url": reverse("update_settings"),
         "groups": [
             ("Message boards", [row for row in channels if not row.first_id and not row.archived]),
-            ("Direct messages", [row for row in channels if row.first_id]),
-            ("Archived boards", [row for row in channels if row.archived]),
+            ("Direct messages", [row for row in channels if row.first_id and not row.archived]),
+            ("Archived conversations", [row for row in channels if row.archived]),
         ],
         "selected": selected,
         "page": page,

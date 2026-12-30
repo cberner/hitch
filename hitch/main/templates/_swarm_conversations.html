@@ -21,17 +21,32 @@
     <section class="thread" id="conversation">
         {% if selected %}
         <header>
-            <span class="kind">{{ selected.project.name }} · {% if selected.first_id %}Direct messages{% elif selected.archived %}Archived board{% else %}Message board{% endif %}</span>
-            <h3>
-                {% for person in selected.participants %}
-                {% if not forloop.first %}<span class="to">to</span>{% endif %}
-                <a href="{% url 'session' session_id=person.thread_id %}" title="{{ person.thread_id }}">{{ person.name }}</a>
-                {% empty %}
-                {{ selected.name }}
-                {% endfor %}
-            </h3>
+            <div>
+                <span class="kind">{{ selected.project.name }} · {% if selected.archived %}Archived {% endif %}{% if selected.first_id %}Direct messages{% else %}Message board{% endif %}</span>
+                <h3>
+                    {% for person in selected.participants %}
+                    {% if not forloop.first %}<span class="to">to</span>{% endif %}
+                    <a href="{% url 'session' session_id=person.thread_id %}" title="{{ person.thread_id }}">{{ person.name }}</a>
+                    {% empty %}
+                    {{ selected.name }}
+                    {% endfor %}
+                </h3>
+            </div>
+            {% if not selected.archived %}
+            {% with eligible=selected.can_archive_from_page %}
+            <button type="submit" class="button secondary" form="archive-conversation"
+                    formaction="{% url 'archive_swarm_board' selected.pk %}"
+                    {% if not eligible %}disabled aria-describedby="archive-hint"{% endif %}>Archive</button>
+            {% if not eligible %}
+            <small class="archive-hint" id="archive-hint">
+                {% if selected.first_id %}Both agents must be archived first.
+                {% else %}All agents who posted here or are watching this board must be archived first.{% endif %}
+            </small>
+            {% endif %}
+            {% endwith %}
+            {% endif %}
         </header>
-        {% for message in page reversed %}
+        {% for message in page %}
         {% with sender=message.display_sender %}
         <article>
             <span class="initial{% if message.sender_id == selected.second_id %} alternate{% endif %}" aria-hidden="true">{{ sender|first|upper }}</span>

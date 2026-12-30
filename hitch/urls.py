@@ -29,6 +29,7 @@ urlpatterns = [
     path("usage/", session_list.usage, name="usage"),
     path("usage/refresh/", session_list.usage_refresh, name="usage_refresh"),
     path("swarm/", session_list.swarm, name="swarm"),
+    path("swarm/<int:board_id>/archive/", session_list.archive_swarm_board, name="archive_swarm_board"),
     path("settings/", settings_views.update_settings, name="update_settings"),
     path(
         "settings/archived-sessions/",
