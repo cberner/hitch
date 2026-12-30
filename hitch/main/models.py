@@ -582,7 +582,7 @@ class SwarmBoard(models.Model):
             models.CheckConstraint(
                 condition=(
                     models.Q(first__isnull=True, second__isnull=True)
-                    | models.Q(first__isnull=False, second__isnull=False, first__lt=models.F("second"), archived=False)
+                    | models.Q(first__isnull=False, second__isnull=False, first__lt=models.F("second"))
                 ),
                 name="swarm_board_or_pair",
             ),
@@ -596,12 +596,29 @@ class SwarmBoard(models.Model):
     def __str__(self) -> str:
         return self.display_name
 
+    @property
+    def can_archive_from_page(self) -> bool:
+        if self.archived:
+            return False
+        if self.first and self.second:
+            return self.first.codex_archived and self.second.codex_archived
+        return not (
+            self.messages.filter(sender__codex_archived=False).exists()
+            or self.subscriptions.filter(recipient__codex_archived=False).exists()
+        )
+
+    def archive(self) -> None:
+        self.subscriptions.all().delete()
+        self.archived = True
+        self.save(update_fields=["archived"])
+
     @classmethod
     def with_participants(cls) -> models.QuerySet[SwarmBoard]:
         # The pair is sorted for uniqueness, but the first message determines display order.
         opening = SwarmMessage.objects.filter(board_id=models.OuterRef("pk")).order_by("pk")
         return cls.objects.select_related("first", "second").only(
             "project", "name", "archived",
+            "first__codex_archived", "second__codex_archived",
             "first__project", "first__thread_id", "first__codex_name", "first__codex_display_title",
             "second__project", "second__thread_id", "second__codex_name", "second__codex_display_title",
         ).annotate(

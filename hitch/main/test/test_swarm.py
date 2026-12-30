@@ -346,7 +346,58 @@ class SwarmTests(TestCase):
         self.assertEqual(worker.prompt, "[Swarm DM from session Alpha (alpha)]\n\nReady?")
         self.assertIsNotNone(SwarmMessage.objects.get().delivered_at)
 
-    def test_read_only_project_filtered_tab(self) -> None:
+    def test_archive_dm_requires_both_sessions_and_next_send_reopens_history(self) -> None:
+        key = self.call("alpha", "dm", "send", session_id="beta", message="original")["board_id"]
+        url = reverse("archive_swarm_board", args=[key])
+        tab = reverse("swarm", query={"board": key})
+        self.assertEqual(self.client.get(url).status_code, 405)
+        SessionMetadata.objects.filter(thread_id="alpha").update(codex_archived=True)
+        self.assertContains(self.client.get(tab), 'disabled aria-describedby="archive-hint"')
+        self.client.post(url)
+        SessionMetadata.objects.filter(thread_id="beta").update(codex_archived=True)
+        fragment = self.client.get(tab + "&fragment=1")
+        self.assertContains(fragment, f'formaction="{url}"')
+        self.assertNotContains(fragment, "disabled")
+        archived = self.client.post(url, follow=True)
+        self.assertContains(archived, "Archived Direct messages")
+        self.assertContains(archived, "original")
+        self.assertNotContains(archived, 'formaction=')
+        self.assertContains(archived, f'href="?board={key}#conversation"', count=1)
+
+        SessionMetadata.objects.filter(project=self.project).update(codex_archived=False)
+        with patch("hitch.main.runtime.swarm_delivery.turn_startup.claim_or_active") as claim:
+            swarm_delivery.deliver_pending()
+            claim.assert_not_called()
+        self.assertTrue(self.call("beta", "dm", "read", session_id="alpha")["archived"])
+        reply = self.call("beta", "dm", "send", session_id="alpha", message="reply")
+        self.assertEqual(reply["board_id"], key)
+        self.assertFalse(reply["archived"])
+        history = self.call("alpha", "dm", "read", session_id="beta")
+        self.assertEqual([row["message"] for row in history["messages"]], ["original", "reply"])
+
+    def test_archive_board_checks_all_posters_and_current_watchers_on_submit(self) -> None:
+        key = self.call("gamma", "message_board", "create", name="Updates")["board_id"]
+        url = reverse("archive_swarm_board", args=[key])
+        tab = reverse("swarm", query={"board": key})
+        self.call("alpha", "message_board", "post", board_id=key, message="first")
+        self.call("beta", "message_board", "post", board_id=key, message="last")
+        SessionMetadata.objects.filter(thread_id="beta").update(codex_archived=True)
+        self.assertContains(self.client.get(tab), "disabled aria-describedby")
+        self.client.post(url)
+        SessionMetadata.objects.filter(thread_id="alpha").update(codex_archived=True)
+        self.assertNotContains(self.client.get(tab), "disabled aria-describedby")
+        self.call("gamma", "message_board", "subscribe", board_id=key)
+        self.assertContains(self.client.post(url, follow=True), "disabled aria-describedby")
+        self.call("gamma", "message_board", "unsubscribe", board_id=key)
+        self.assertNotContains(self.client.get(tab), "disabled aria-describedby")
+        self.call("gamma", "message_board", "subscribe", board_id=key)
+        SessionMetadata.objects.filter(thread_id="gamma").update(codex_archived=True)
+        archived = self.client.post(url, follow=True)
+        self.assertContains(archived, "Archived Message board")
+        self.assertContains(archived, "first")
+        self.assertFalse(archived.context["selected"].subscriptions.exists())
+
+    def test_project_filtered_tab(self) -> None:
         url = reverse("swarm")
         self.assertContains(self.client.get(url), "Ask a session")
         self.assertEqual(self.client.get("/inbox/").status_code, 404)
@@ -361,6 +412,7 @@ class SwarmTests(TestCase):
             self.assertContains(response, text)
         self.assertNotContains(response, "Hidden")
         self.assertEqual(self.client.get(url, {"board": hidden["board_id"]}).status_code, 404)
+        self.assertEqual(self.client.post(reverse("archive_swarm_board", args=[hidden["board_id"]])).status_code, 404)
         self.call("beta", "dm", "send", session_id="alpha", message="Reply")
         update_cached_name("alpha", "Build & test")
         SessionMetadata.objects.filter(thread_id="beta").update(codex_name="", codex_display_title="Review")
@@ -372,4 +424,4 @@ class SwarmTests(TestCase):
             self.assertContains(fragment, f'href="/sessions/{thread}/" title="{thread}">{title}</a>', count=2)
         self.assertNotContains(fragment, "<html")
         self.assertContains(fragment, "Reply")
-        self.assertLess(fragment.content.index(b"bad()"), fragment.content.index(b"Reply"))
+        self.assertLess(fragment.content.index(b"Reply"), fragment.content.index(b"bad()"))

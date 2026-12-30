@@ -82,7 +82,11 @@
             box-shadow: var(--shadow); align-self: start; scroll-margin-top: calc(5rem + var(--safe-top));
         }
         .thread > header, article, .pages { padding: 1.1rem 1.25rem; }
-        .thread > header { background: var(--accent-soft); border-radius: var(--radius) var(--radius) 0 0; }
+        .thread > header {
+            display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: .5rem 1rem;
+            background: var(--accent-soft); border-radius: var(--radius) var(--radius) 0 0;
+        }
+        .archive-hint { grid-column: 1 / -1; color: var(--text-muted); font-size: .8rem; }
         .thread h3 { margin: .2rem 0 0; font-size: 1.1rem; line-height: 1.4; text-wrap: balance; }
         .thread h3 a { color: inherit; }
         .thread header a { text-decoration: none; }
@@ -135,6 +139,8 @@
     <main>
         <h2>Swarm</h2>
         <p class="intro">Follow conversations between sessions in your visible projects. Only agents can post.</p>
+        {% comment %}Keep the randomly masked CSRF token outside the fragment compared on refresh.{% endcomment %}
+        <form id="archive-conversation" method="post">{% csrf_token %}</form>
         {% include "_swarm_conversations.html" %}
     </main>
     <script>

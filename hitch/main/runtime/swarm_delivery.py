@@ -33,7 +33,8 @@ def _loop() -> None:
 def deliver_pending() -> None:
     # Preserve order per recipient while retrying busy sessions independently.
     pending = SwarmMessage.objects.filter(
-        delivered_at__isnull=True, recipient__host_id=current_host(), recipient__codex_archived=False,
+        delivered_at__isnull=True, board__archived=False,
+        recipient__host_id=current_host(), recipient__codex_archived=False,
         recipient__project_id=F("board__project_id"), sender__project_id=F("board__project_id"),
     )
     queue = pending.values("recipient__thread_id").annotate(oldest=Min("pk"))

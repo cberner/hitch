@@ -114,9 +114,7 @@ def message_board(thread_id: str, args: dict[str, Any]) -> dict[str, Any]:
         board.subscriptions.filter(recipient=caller).delete()
         return {**_summary(board), "subscribed": False}
     if action == "archive":
-        board.subscriptions.all().delete()
-        board.archived = True
-        board.save(update_fields=["archived"])
+        board.archive()
         return _summary(board)
     if board.archived:
         raise SwarmError("Archived boards are read-only.")
@@ -170,4 +168,7 @@ def dm(thread_id: str, args: dict[str, Any]) -> dict[str, Any]:
     )
     if created:
         board.opening_sender_id = caller.pk
+    elif board.archived:
+        board.archived = False
+        board.save(update_fields=["archived"])
     return {**_post(board, caller, args, peer), "delivery": "queued"}
