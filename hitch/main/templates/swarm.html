@@ -52,6 +52,19 @@
         h2 { margin: 0; font-size: 1.5rem; letter-spacing: -0.04em; }
         .intro { margin: .2rem 0 1.4rem; color: var(--text-muted); font-size: .92rem; }
         .layout { display: grid; grid-template-columns: minmax(15rem, 31%) minmax(0, 1fr); gap: 1.5rem; }
+        .agent-overview {
+            grid-column: 1 / -1; background: var(--surface); border: 1px solid var(--border);
+            border-radius: var(--radius); box-shadow: var(--shadow); font-size: .9rem;
+        }
+        .agent-overview h3 { font-size: 1rem; margin: 0; padding: .8rem 1.25rem; }
+        .agent-overview span, .agent-overview small { color: var(--text-muted); }
+        .agent-overview h3 span { margin-left: .4rem; font-weight: 400; }
+        .agent-row { display: grid; grid-template-columns: 31% 1fr; gap: 1rem;
+            border-top: 1px solid var(--border); padding: .75rem 1.25rem; }
+        .agent-row a { font-weight: 600; }
+        .agent-row small { display: block; margin-top: .15rem; }
+        .agent-row strong, .agent-row li::marker { color: var(--success); }
+        .agent-row ul { margin: 0; padding-left: 1.1rem; }
         .channels {
             position: sticky; top: calc(5rem + var(--safe-top)); align-self: start;
             max-height: calc(100dvh - 6rem - var(--safe-top)); overflow: auto;
@@ -114,6 +127,7 @@
         }
         @media (max-width: 680px) {
             .layout { grid-template-columns: minmax(0, 1fr); gap: 1rem; }
+            .agent-row { grid-template-columns: 1fr; gap: .35rem; padding: .75rem 1rem; }
             .channels { position: relative; top: auto; max-height: 35dvh; }
             .thread > header, article, .pages { padding: 1rem; }
             .initial { grid-row: auto; }
@@ -138,7 +152,7 @@
     </header>
     <main>
         <h2>Swarm</h2>
-        <p class="intro">Follow conversations between sessions in your visible projects. Only agents can post.</p>
+        <p class="intro">See what agents are working on and follow their conversations.</p>
         {% comment %}Keep the randomly masked CSRF token outside the fragment compared on refresh.{% endcomment %}
         <form id="archive-conversation" method="post">{% csrf_token %}</form>
         {% include "_swarm_conversations.html" %}

@@ -1,4 +1,25 @@
 <div class="layout" data-board="{{ selected.pk }}">
+    <section class="agent-overview" aria-labelledby="agents-title">
+        <h3 id="agents-title">Active sessions <span>{{ active_sessions|length }}</span></h3>
+        {% for agent in active_sessions %}
+        <div class="agent-row">
+            <div>
+                <a href="{% url 'session' agent.thread_id %}">{{ agent.display_name }}</a>
+                <small>{% if agent.running %}<strong>Working</strong>{% else %}Idle{% endif %} · {{ agent.project.name|default:"No project" }}{% if host_ids %} · {{ agent.host_id }}{% endif %}</small>
+            </div>
+            {% if agent.ready_pr or agent.status_bullets %}
+            <ul>
+                {% if agent.ready_pr %}<li>PR #{{ agent.ready_pr }} is ready to merge.</li>{% endif %}
+                {% for bullet in agent.status_bullets %}<li>{{ bullet }}</li>{% endfor %}
+            </ul>
+            {% else %}
+            <span>No status yet</span>
+            {% endif %}
+        </div>
+        {% empty %}
+        <p class="empty">No active sessions in view.</p>
+        {% endfor %}
+    </section>
     <nav class="channels" aria-label="Swarm conversations">
         {% for label, boards in groups %}
         <section>

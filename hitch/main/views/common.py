@@ -69,7 +69,7 @@ from hitch.main.runtime.rollout_state import (
 from hitch.main.runtime.sdk_values import (
     string_value,
 )
-from hitch.main.sessions import session_index, stage_resolution, token_usage
+from hitch.main.sessions import agent_status, session_index, stage_resolution, token_usage
 from hitch.main.sessions.hitch_instructions import DEFAULT_HITCH_EXTRA_INSTRUCTIONS
 from hitch.main.sessions.project_visibility import (
     _metadata_by_thread_id as _metadata_by_thread_id,
@@ -771,21 +771,17 @@ def _render_session_detail(
         cache_entries=rollout_data is not None,
         rollout_state=detail_rollout_state,
     )
-    goal_objective = (
-        "" if history_paginated else codex_events.latest_goal_for_thread(session_id)
-    )
-    # Scope the plan to the running worker, or to the latest worker on reload
-    # when none is running, so a turn that finished without emitting its own
-    # plan does not inherit an earlier turn's.
-    task_plan = _task_plan_context(
-        None
-        if history_paginated
-        else (
+    if history_paginated:
+        goal, plan = codex_events.cached_pane(session_id)
+    else:
+        goal = codex_events.latest_goal_for_thread(session_id)
+        # Scope the plan to the current worker so new turns do not inherit earlier steps.
+        plan = (
             codex_events.latest_task_plan_for_instance(active_instance)
             if active_instance is not None
             else codex_events.latest_task_plan_for_thread(session_id)
         )
-    )
+    task_plan = _task_plan_context(plan)
     thread_cwd = _thread_cwd(thread)
     settings_context = _settings_context(settings, models_data)
     latest_user_turn_failure = _latest_user_turn_failure(session_id)
@@ -956,7 +952,8 @@ def _render_session_detail(
             "plan_revision_prompt": _PLAN_REVISION_PROMPT,
             "pr_url": pr_url,
             "session_stage": stage_context,
-            "goal_objective": goal_objective,
+            "status_bullets": agent_status.for_thread(session_id),
+            "goal": goal.as_context() if goal else None,
             "task_plan": task_plan,
             "session_diff_url": reverse("session_diff", args=[session_id]),
             "projects": projects,

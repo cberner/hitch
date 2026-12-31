@@ -127,7 +127,30 @@ class SessionNoticeTests(TestCase):
 
                 for _ in range(3):
                     emit("model/safetyBuffering/updated", showBufferingUi=True, useCases=["bio"], reasons=["probes"])
-                emit("thread/goal/updated", goal={"objective": "Check the result and write up the proof"})
+                emit("thread/goal/updated", goal={
+                    "objective": "Check the result and write up the proof", "status": "active",
+                    "tokensUsed": 12, "tokenBudget": 500,
+                })
+                pane = page.locator("[data-task-plan]")
+                pane.locator("button").click()
+                emit("turn/plan/updated", plan=[{"step": "Test", "status": "inProgress"}])
+                page.evaluate("""streamHandlers.heartbeat({data: JSON.stringify({
+                    working: true, statusBullets: ["<ship>"]
+                })})""")
+                self.assertIn("<ship>", pane.inner_text())
+                self.assertIn("Check the result", pane.inner_text())
+                self.assertIn("12 / 500 tokens", pane.inner_text())
+                self.assertIn("Test", pane.inner_text())
+                pane.locator("button").click()
+                page.set_viewport_size({"width": 1280, "height": 812})
+                self.assertTrue(pane.locator("[data-task-plan-card]").is_visible())
+                self.assertFalse(pane.locator("button").is_visible())
+                page.set_viewport_size({"width": 375, "height": 812})
+                emit("turn/plan/updated", plan=[])
+                emit("thread/goal/cleared")
+                self.assertTrue(pane.is_visible())
+                page.evaluate("streamHandlers.heartbeat({data: JSON.stringify({working:true, statusBullets:[]})})")
+                self.assertFalse(pane.is_visible())
                 self.assertEqual(notice.locator("summary").inner_text(), "Checking response…")
                 notice.locator("summary").click()
                 emit("model/safetyBuffering/updated", showBufferingUi=True)

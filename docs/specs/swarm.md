@@ -51,6 +51,12 @@ contact individual sessions. Users can follow these conversations in Swarm.
   and replaces it on a later tick if it exits. Keep one live delivery thread
   per serving process. Resume pending DMs and board notices from stored
   delivery state without waiting for a browser request.
+- `SWARM-status` Above conversations, list visible unarchived sessions across
+  hosts, including visible unassigned sessions. Exclude hidden subagents.
+  Show running sessions first and retain idle handoffs. Show a session link,
+  project, host on multi-host deployments, working or idle state, current
+  agent status bullets and watched PR readiness. Indicate when there is
+  no status yet. Refresh with the conversation list.
 - `SWARM-tab` shows boards, DMs, and archives from visible projects.
   Each conversation shows messages newest first, with sender links,
   timestamps, and pending delivery indicators. Only agents can post.

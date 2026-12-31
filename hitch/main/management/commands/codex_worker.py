@@ -87,7 +87,9 @@ from hitch.main.runtime import disk_cleanup
 from hitch.main.runtime.app_server_pool import open_codex_resumed
 from hitch.main.runtime.codex_events import (
     GOAL_METHODS,
+    TASK_PLAN_UPDATED_METHOD,
     TURN_DIFF_UPDATED_METHOD,
+    cache_pane_event,
     recent_oom_retries,
 )
 from hitch.main.runtime.codex_pool import (
@@ -419,6 +421,7 @@ def _commit_terminal_status(instance: CodexInstance) -> None:
         ended_at=instance.ended_at,
         error=instance.error,
         codex_error_info=instance.codex_error_info,
+        pane_events=instance.pane_events,
     )
     if updated == 0:
         instance.refresh_from_db()
@@ -513,6 +516,8 @@ def _run_turn(
         )
         with write_lock:
             events_file.write(line)
+            if method in GOAL_METHODS or method == TASK_PLAN_UPDATED_METHOD:
+                cache_pane_event(instance, json.loads(line))
 
     def _write_notification(event: Notification) -> None:
         recorded_at, event_seq = notification_order(event)

@@ -441,7 +441,7 @@ def session_stream(request: HttpRequest, session_id: str) -> StreamingHttpRespon
         )
     else:
         response = StreamingHttpResponse(
-            streaming.idle_stream(),
+            streaming.idle_stream(session_id),
             content_type="text/event-stream",
         )
     # Discourage proxies from buffering: SSE depends on every frame reaching

@@ -9,8 +9,8 @@ from django.test import TestCase, override_settings
 from django.urls import reverse
 
 from hitch.main.management.commands import codex_worker
-from hitch.main.models import CodexInstance, Project, SessionMetadata, SwarmMessage
-from hitch.main.runtime import codex_pool, swarm_delivery
+from hitch.main.models import CodexInstance, Project, SessionMetadata, SessionPullRequest, SwarmMessage
+from hitch.main.runtime import codex_pool, streaming, swarm_delivery
 from hitch.main.runtime.codex_tools import ToolContext, handle_dynamic_tool_call, registered_dynamic_tool_specs
 from hitch.main.sessions.session_index import update_cached_name
 from hitch.main.test.support import _seed_cookies
@@ -61,6 +61,56 @@ class SwarmTests(TestCase):
         self.assertEqual(self.call("alpha", "dm", "list")["conversations"], [])
         SessionMetadata.objects.filter(thread_id="alpha").update(project=None)
         self.call("alpha", "message_board", "list", ok=False)
+
+    def test_status_replaces_clears_and_follows_watch_across_surfaces(self) -> None:
+        spec = next(tool for tool in registered_dynamic_tool_specs() if tool["name"] == "status")
+        self.assertNotIn("maxItems", spec["inputSchema"]["properties"]["bullets"])
+        context = ToolContext(thread_id="alpha", cwd="/repo")
+
+        def update(bullets: Any, **extra: Any) -> bool:
+            return bool(handle_dynamic_tool_call(
+                {"tool": "status", "arguments": {"bullets": bullets, **extra}}, context,
+            )["success"])
+
+        self.assertTrue(update(["  first  ", *map(str, range(6))]))
+        alpha = SessionMetadata.objects.get(thread_id="alpha")
+        self.assertEqual(alpha.status_bullets, ["first", *map(str, range(6))])
+        self.assertTrue(update(["<deploy>"]))
+        for invalid in ("bad", [None], ["  "]):
+            self.assertFalse(update(invalid))
+        self.assertFalse(update([], session_id="beta"))
+        self.assertFalse(handle_dynamic_tool_call(
+            {"tool": "status", "threadId": "child", "arguments": {"bullets": []}}, context,
+        )["success"])
+        watch = SessionPullRequest.objects.create(thread_id="alpha", state={
+            "watch_active": True, "watch_live": "live",
+            "pr_handoff": {"pr_number": 12}, "last_pr_watch": {"status": "ready"},
+        })
+        ready = "PR #12 is ready to merge."
+        self.assertIn(ready.encode(), b"".join(streaming.idle_stream("alpha")))
+        _seed_cookies(self.client, hitch_selected_project_id=str(self.project.pk))
+        SessionMetadata.objects.filter(thread_id="gamma").update(codex_thread_source="subagent")
+        SessionMetadata.objects.filter(thread_id="beta").update(host_id="remote")
+        CodexInstance.objects.filter(thread_id="beta").update(host_id="remote", status="running")
+        response = self.client.get(reverse("swarm"))
+        self.assertContains(response, ready)
+        self.assertContains(response, "&lt;deploy&gt;")
+        self.assertNotContains(response, "Outside")
+        self.assertNotContains(response, "Gamma")
+        self.assertLess(response.content.index(b"Beta"), response.content.index(b"Alpha"))
+        watch.state["last_pr_watch"]["status"] = "pending"
+        watch.save()
+        fragment = self.client.get(reverse("swarm"), {"fragment": "1"})
+        self.assertNotContains(fragment, ready)
+        self.assertContains(fragment, "&lt;deploy&gt;")
+        watch.state.update(watch_active=False, last_pr_watch={"status": "ready"})
+        watch.save()
+        self.assertNotIn(ready.encode(), b"".join(streaming.idle_stream("alpha")))
+        self.assertTrue(update([]))
+        self.assertNotIn(b"deploy", b"".join(streaming.idle_stream("alpha")))
+        SessionMetadata.objects.filter(thread_id="alpha").update(codex_archived=True)
+        self.assertFalse(update(["new"]))
+        self.assertNotContains(self.client.get(reverse("swarm")), "Alpha")
 
     def test_project_boards_preserve_history_without_waking_sessions(self) -> None:
         board = self.call("alpha", "message_board", "create", name=" Updates ")
