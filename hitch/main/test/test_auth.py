@@ -275,7 +275,7 @@ class AuthenticatedSettingsTests(TestCase):
         self.assertLess(nav_html.index(">settings</a>"), profile_pos)
         self.assertIn('class="primary-nav-account"', nav_html)
         self.assertIn(">dev@example.com</a>", nav_html)
-        self.assertNotIn(f'href="{reverse("usage")}"', nav_html)
+        self.assertEqual(self.client.get("/usage/").status_code, 404)
         self.assertNotIn(reverse("logout"), nav_html)
         self.assertNotIn("Server git hash", nav_html)
         self.assertNotIn("account-label", body)

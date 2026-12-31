@@ -1357,7 +1357,7 @@ def _refresh_usage_session_index_best_effort(
 
 def _record_usage_index_refresh_result(active: bool, archived: bool, *, failed: bool) -> None:
     # Called under the refresh lock. Completion of an active-only list refresh
-    # cannot settle a Usage page that is also waiting for archived coverage.
+    # cannot settle a Profile page that is also waiting for archived coverage.
     for source, included in ((False, active), (True, archived)):
         if included:
             _USAGE_SESSION_INDEX_REFRESH_RESULTS[source] = (timezone.now(), failed)

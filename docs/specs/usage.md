@@ -11,8 +11,7 @@ counting. The page should render quickly from cached token counts, show clearly
 when those counts are stale, and refresh the displayed values in place with
 asynchronous browser polling until a refresh sweep has completed.
 
-The same Usage sections appear on `/usage/` and in the profile page, so this
-spec covers both surfaces.
+Profile hosts the usage sections and polls `/usage/refresh/` for updates.
 
 ### 1.2 Definitions
 
@@ -37,7 +36,7 @@ spec covers both surfaces.
 
 ### 2.1 Goals
 
-- Keep `/usage/` and profile usage sections fast enough that cached Usage
+- Keep profile usage sections fast enough that cached Usage
   renders target about 100 ms under normal local-database conditions.
 - Render token counts and charts from cached database state only.
 - Show cached token numbers even when they are stale, with an explicit
@@ -74,7 +73,7 @@ spec covers both surfaces.
 
 ### 4.1 Scope and Data Sources
 
-- `USAGE-surfaces`: The shared Usage sections on `/usage/` and `/profile/` must
+- `USAGE-surfaces`: The Usage sections on `/profile/` must
   follow this spec.
 - `USAGE-token-source`: Token usage is derived from Codex rollout
   `token_count` events and cached per session. Cached input tokens must remain
@@ -88,8 +87,6 @@ spec covers both surfaces.
 - `USAGE-project-scope`: Profile's active-project usage summary must use the
   currently selected project and include all of its session usage in one total.
 - `USAGE-project-profile-only`: Active-project token sections are profile-only.
-  They must not appear on `/usage/` unless a future spec explicitly changes the
-  Usage page information architecture.
 - `USAGE-quota-live`: Quota and rate-limit sections are not governed by the
   token cache. Initial page rendering must use the current short-lived,
   process-local snapshot and must not wait for the live account request. A
@@ -186,7 +183,7 @@ spec covers both surfaces.
   affected token-usage section.
 - `USAGE-refresh-accessibility`: Refresh indicators and async count updates
   should be accessible to assistive technology without being excessively noisy.
-- `USAGE-token-sections`: `/usage/` and `/profile/` must both show an All
+- `USAGE-token-sections`: `/profile/` must show an All
   sessions total when data is available, with non-cached input, output, and
   cached input breakdowns.
 - `USAGE-profile-token-sections`: `/profile/` must additionally show an Active
@@ -255,13 +252,13 @@ spec covers both surfaces.
   refresh work. Keeping both under one Usage polling contract prevents a page
   from getting stuck in the initial unavailable state after index coverage
   completes.
-- Tests should verify that `/usage/` and `/profile/` do not synchronously parse
+- Tests should verify that `/profile/` does not synchronously parse
   rollouts for token usage during cached renders.
 
 ## 6. Success Criteria
 
 - `USAGE-accept-fast-cached-render`: With complete indexed coverage and cached
-  token rows, `/usage/` and `/profile/` render token usage from database cache
+  token rows, `/profile/` renders token usage from database cache
   without synchronous rollout parsing or token refresh work.
 - `USAGE-accept-stale-visible`: A stale cached token row still contributes its
   last known counts and daily buckets to the rendered totals, and the page shows

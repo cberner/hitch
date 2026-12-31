@@ -339,7 +339,7 @@ def _fetch_rate_limits(codex: Codex) -> dict[str, Any] | None:
     The endpoint is meaningful only when Codex is talking to a real OpenAI
     account; local-dev (no auth, custom provider via ollama) and older
     Codex builds will fail with MethodNotFound or an auth error. The
-    usage page must still render in those modes, so any failure here
+    profile page must still render in those modes, so any failure here
     swallows into None and the page shows its empty state.
     """
     try:

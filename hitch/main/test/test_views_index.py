@@ -897,7 +897,7 @@ class IndexViewTests(TestCase):
         self.assertEqual(ArchivedSessionTokenUsage.objects.count(), 0)
 
     @patch("hitch.main.views.common.Codex")
-    def test_usage_page_uses_cached_usage_and_refreshes_rollout_async(self, mock_codex: MagicMock) -> None:
+    def test_profile_usage_uses_cached_usage_and_refreshes_rollout_async(self, mock_codex: MagicMock) -> None:
         rollout_path = _make_rollout(
             self,
             [
@@ -930,7 +930,7 @@ class IndexViewTests(TestCase):
             patch("hitch.main.caches._start_models_refresh_thread"),
             patch("hitch.main.caches._start_rate_limits_refresh_thread"),
         ):
-            response = self.client.get(reverse("usage"))
+            response = self.client.get(reverse("profile"))
 
         self.assertEqual(response.status_code, 200)
         self.assertContains(response, "90K")
@@ -964,7 +964,7 @@ class IndexViewTests(TestCase):
             patch("hitch.main.sessions.token_usage._rollout_file_state_from_value") as rollout_state,
             self.captureOnCommitCallbacks(execute=True),
         ):
-            response = self.client.get(reverse("usage"))
+            response = self.client.get(reverse("profile"))
 
         latest_usage.assert_not_called()
         rollout_state.assert_not_called()
@@ -990,7 +990,7 @@ class IndexViewTests(TestCase):
             patch("hitch.main.sessions.token_usage._rollout_file_state_from_value") as rollout_state,
             self.captureOnCommitCallbacks(execute=True),
         ):
-            response = self.client.get(reverse("usage"))
+            response = self.client.get(reverse("profile"))
 
         latest_usage.assert_not_called()
         rollout_state.assert_not_called()
@@ -1022,7 +1022,7 @@ class IndexViewTests(TestCase):
         self.assertEqual(cache.rollout_mtime_ns, 2_000_000_000)
 
     @patch("hitch.main.caches.Codex")
-    def test_usage_page_refreshes_rate_limits_after_first_render(self, mock_codex: MagicMock) -> None:
+    def test_profile_usage_refreshes_rate_limits_after_first_render(self, mock_codex: MagicMock) -> None:
         session_index.mark_synced(archived=False, complete=True)
         session_index.mark_synced(archived=True, complete=True)
         client = _setup_codex(mock_codex)
@@ -1053,7 +1053,7 @@ class IndexViewTests(TestCase):
                 side_effect=lambda callback: callback(),
             ),
         ):
-            response = self.client.get(reverse("usage"))
+            response = self.client.get(reverse("profile"))
 
             self.assertEqual(response.status_code, 200)
             self.assertNotContains(response, "Codex rate limits")
@@ -1070,7 +1070,7 @@ class IndexViewTests(TestCase):
 
             caches._refresh_rate_limits_cache_best_effort(enable_memories=False)
 
-            refreshed_response = self.client.get(reverse("usage"))
+            refreshed_response = self.client.get(reverse("profile"))
 
             self.assertContains(refreshed_response, "Codex rate limits")
             self.assertContains(refreshed_response, "Plan: Pro")
@@ -1081,7 +1081,7 @@ class IndexViewTests(TestCase):
             refresh_thread.assert_called_once()
 
     @patch("hitch.main.views.common.Codex")
-    def test_usage_page_hides_totals_until_active_and_archived_indexes_complete(self, mock_codex: MagicMock) -> None:
+    def test_profile_usage_hides_totals_until_active_and_archived_indexes_complete(self, mock_codex: MagicMock) -> None:
         rollout_path = _make_rollout(
             self,
             [
@@ -1117,7 +1117,7 @@ class IndexViewTests(TestCase):
             patch("hitch.main.caches._start_rate_limits_refresh_thread"),
             self.captureOnCommitCallbacks(execute=True),
         ):
-            response = self.client.get(reverse("usage"))
+            response = self.client.get(reverse("profile"))
 
         self.assertEqual(response.status_code, 200)
         self.assertContains(response, "All sessions usage unavailable.")
@@ -1206,7 +1206,7 @@ class IndexViewTests(TestCase):
         # whose total_token_usage is reset to zero (plus the window size). The
         # headline cumulative figure and the per-day chart are derived from two
         # different rollout reads (latest totals vs daily history),
-        # so both must account for the pre-reset spend or the usage page shows
+        # so both must account for the pre-reset spend or the profile page shows
         # a session that suddenly "lost" most of its tokens and a chart that
         # disagrees with its own total.
         rollout_path = _make_rollout(
@@ -1433,11 +1433,6 @@ class IndexViewTests(TestCase):
         self.assertContains(response, 'aria-controls="project-total-chart"')
         self.assertContains(response, '<span class="token-usage-total">960</span>', html=True)
 
-        usage_response = self.client.get(reverse("usage"))
-        self.assertContains(usage_response, 'class="token-usage-total"', count=1)
-        self.assertNotContains(usage_response, "HITCH system")
-        self.assertNotContains(usage_response, 'class="project-usage-card"')
-        self.assertEqual(usage_response.context["lifetime_usage"]["total"], lifetime_usage["total"])
         client.thread_list.assert_not_called()
 
     def test_lifetime_token_chart_formats_segments(self) -> None:
@@ -1522,7 +1517,7 @@ class IndexViewTests(TestCase):
         self.assertFalse(token_usage._usage_token_cache_state(metadata, cache).refresh_pending)
 
     @patch("hitch.main.sessions.token_usage.Codex")
-    def test_usage_page_schedules_missing_metadata_path_refresh(self, mock_codex: MagicMock) -> None:
+    def test_profile_usage_schedules_missing_metadata_path_refresh(self, mock_codex: MagicMock) -> None:
         rollout_path = _make_rollout(
             self,
             [
@@ -1543,7 +1538,7 @@ class IndexViewTests(TestCase):
             patch("hitch.main.caches._start_rate_limits_refresh_thread"),
             self.captureOnCommitCallbacks(execute=True),
         ):
-            response = self.client.get(reverse("usage"))
+            response = self.client.get(reverse("profile"))
 
         self.assertEqual(response.status_code, 200)
         self.assertContains(response, "Refreshing session token usage...")
@@ -2269,7 +2264,6 @@ class UsageChartAccessibilityTests(TestCase):
         for total_chart, project_chart in ((True, True), (True, False), (False, True), (False, False)):
             with self.subTest(total_chart=total_chart, project_chart=project_chart):
                 html = render_to_string("_usage_sections.html", {
-                    "show_project_usage_summary": True,
                     "current_project": {"name": "Hitch"},
                     "lifetime_usage": {
                         "total": {"chart": chart if total_chart else []},

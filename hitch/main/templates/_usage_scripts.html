@@ -47,7 +47,6 @@
                     usageRefreshing = true;
                     const url = new URL(root.dataset.refreshUrl, window.location.href);
                     url.searchParams.set("cursor", root.dataset.cursor);
-                    url.searchParams.set("profile", root.dataset.profile);
                     const response = await fetch(url, { cache: "no-store", signal: AbortSignal.timeout(15000) });
                     if (!response.ok) throw new Error("Usage refresh failed");
                     const result = await response.json();
