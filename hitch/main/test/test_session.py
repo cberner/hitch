@@ -15,6 +15,7 @@ from django.utils import timezone
 from openai_codex.generated.v2_all import ReasoningThreadItem
 
 from hitch.main import caches
+from hitch.main.management.commands.codex_worker import _commit_terminal_status
 from hitch.main.models import (
     CodexInstance,
     Project,
@@ -1141,6 +1142,36 @@ class SessionViewActiveWorkerTests(TestCase):
 
 
     @patch("hitch.main.views.common.Codex")
+    def test_idle_status_and_cached_native_pane(self, mock_codex: MagicMock) -> None:
+        _patch_thread(self, mock_codex, _thread([]))
+        SessionMetadata.objects.create(thread_id="thread-1", status_bullets=["Deploy after merge"])
+        worker = _make_codex_instance()
+        goal = {"objective": "Ship safely", "status": "paused", "tokensUsed": 12, "tokenBudget": 500}
+        for method, payload in (
+            (codex_events.GOAL_UPDATED_METHOD, {"goal": goal}),
+            (codex_events.TASK_PLAN_UPDATED_METHOD, {"plan": [{"step": "Test"}]}),
+        ):
+            codex_events.cache_pane_event(worker, {
+                "method": method, "payload": {"threadId": worker.thread_id, **payload},
+            })
+        worker.status = CodexInstance.STATUS_COMPLETED
+        _commit_terminal_status(worker)
+        saved, plan = codex_events.cached_pane(worker.thread_id)
+        self.assertEqual(saved and saved.tokens_used, 12)
+        self.assertEqual(plan and plan.steps[0].step, "Test")
+        self.assertContains(_get_session(self.client), "Deploy after merge")
+        followup = _make_codex_instance(status=CodexInstance.STATUS_COMPLETED)
+        saved, plan = codex_events.cached_pane(worker.thread_id)
+        self.assertEqual(saved and saved.objective, "Ship safely")
+        self.assertIsNone(plan)
+        codex_events.cache_pane_event(followup, {
+            "method": codex_events.GOAL_CLEARED_METHOD, "payload": {"threadId": worker.thread_id},
+        })
+        followup.save()
+        saved, _ = codex_events.cached_pane(worker.thread_id)
+        self.assertIsNone(saved and saved.objective)
+
+    @patch("hitch.main.views.common.Codex")
     def test_finished_worker_rebuilds_task_plan_on_page_load(self, mock_codex: MagicMock) -> None:
         # The task-plan widget must rebuild from the thread's persisted worker
         # logs after a reload, when no worker is running, just as the goal
@@ -1183,7 +1214,7 @@ class SessionViewActiveWorkerTests(TestCase):
         self.assertContains(response, 'class="has-task-plan"')
         self.assertContains(response, "Render saved task plan")
         self.assertContains(response, 'class="plan-step inProgress"')
-        self.assertNotIn('aria-label="Current task plan" hidden', body)
+        self.assertNotIn('aria-label="Agent status" hidden', body)
         self.assertContains(
             response,
             '<span class="task-plan-current" data-task-plan-current>Render saved task plan</span>',
@@ -1246,7 +1277,7 @@ class SessionViewActiveWorkerTests(TestCase):
             body,
             r'<aside class="task-plan"[\s\S]*?data-recorded-at="20"'
             r'[\s\S]*?data-fallback-order="2"'
-            r'[\s\S]*?aria-label="Current task plan"\s+hidden>',
+            r'[\s\S]*?aria-label="Agent status"\s+hidden>',
         )
         self.assertNotIn("Stale task", body)
         self.assertContains(

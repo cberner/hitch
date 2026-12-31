@@ -9,6 +9,13 @@ the same tool set; retired background roles are removed.
 
 ## 2. Requirements
 
+- `SESSIONTOOLS-status` New sessions register `hitch.status` with a required
+  `bullets` list of plain-text strings. Trim outer whitespace and reject blank
+  entries, nonstrings and extra arguments. Accept any number of bullets.
+  Each call replaces the entire list for the calling session on its host.
+  An empty list clears it. Persist the list across turns and restarts.
+  Existing threads keep their original registrations.
+
 - `SESSIONTOOLS-swarm` Newly created sessions register `hitch.message_board` and
   `hitch.dm` as described in the [Swarm spec](swarm.md). Existing threads keep
   their original immutable tool registration.

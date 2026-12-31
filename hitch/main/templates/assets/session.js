@@ -814,7 +814,7 @@
                 reconnecting: "Reconnecting…",
                 working: "Codex is working…",
             };
-            let workingText = indicator.dataset.workingText || STATE_TEXT.working;
+            const workingText = indicator.dataset.workingText || STATE_TEXT.working;
             // Liveness budget: heartbeats arrive ~3s apart, so two missed
             // intervals plus a margin move the pill into reconnecting.
             // Only show "Connection lost" after a substantially longer
@@ -1083,6 +1083,9 @@
             const planViews = new Map();
             let liveActivityRun = null;
             const taskPlan = document.querySelector("[data-task-plan]");
+            const agentStatus = document.querySelector("[data-agent-status]");
+            const statusList = agentStatus?.querySelector("ul");
+            const tasksHeading = document.querySelector("[data-tasks-heading]");
             const taskPlanToggle = taskPlan && taskPlan.querySelector("[data-task-plan-toggle]");
             const taskPlanCurrent = taskPlan && taskPlan.querySelector("[data-task-plan-current]");
             const taskPlanExplanation = taskPlan && taskPlan.querySelector("[data-task-plan-explanation]");
@@ -1141,7 +1144,8 @@
                     if (pending[0]) pending[0].node.scrollIntoView({ block: "center", behavior: "smooth" });
                 };
             }
-            let latestGoalOrder = [0, 0];
+            const initialGoal = JSON.parse(document.getElementById("initial-goal")?.textContent || "null");
+            let latestGoalOrder = initialGoal?.order || [0, 0];
             let streamFallbackOrder = 0;
             let latestTaskPlanOrder = [
                 taskPlan ? Number(taskPlan.dataset.recordedAt) || 0 : 0,
@@ -1640,9 +1644,8 @@
                     taskPlanList.appendChild(li);
                 }
                 taskPlanList.hidden = taskPlanList.children.length === 0;
-                const current = currentTaskText(steps) || explanation;
-                taskPlanCurrent.textContent = current;
-                setTaskPlanVisible(!!current || !!taskPlanList.children.length);
+                currentTask = currentTaskText(steps) || explanation;
+                refreshPane();
             }
 
             if (taskPlan && taskPlanToggle) {
@@ -1653,10 +1656,31 @@
                 });
             }
 
-            function setTaskPlanVisible(visible) {
+            let currentTask = taskPlanList?.querySelector(".inProgress")?.textContent
+                || taskPlanList?.querySelector(".pending")?.textContent
+                || taskPlanList?.lastElementChild?.textContent || taskPlanExplanation?.textContent || "";
+            if (initialGoal) setGoal(initialGoal);
+
+            function refreshPane() {
                 if (!taskPlan) return;
-                taskPlan.hidden = !visible;
-                if (sessionMain) sessionMain.classList.toggle("has-task-plan", visible);
+                tasksHeading.hidden = !currentTask;
+                const summary = statusList.firstElementChild?.textContent || currentTask || liveGoalText.textContent;
+                taskPlanCurrent.textContent = summary;
+                taskPlan.hidden = !summary;
+                sessionMain.classList.toggle("has-task-plan", !!summary);
+            }
+
+            function setStatus(bullets) {
+                if (!statusList || !Array.isArray(bullets)) return;
+                if (bullets.length === statusList.children.length
+                    && bullets.every((text, index) => statusList.children[index].textContent === text)) return;
+                statusList.replaceChildren(...bullets.map(text => {
+                    const li = document.createElement("li");
+                    li.textContent = text;
+                    return li;
+                }));
+                agentStatus.hidden = !bullets.length;
+                refreshPane();
             }
 
             function reasoningParts(value) {
@@ -1854,11 +1878,20 @@
                 return null;
             }
 
-            function setGoal(objective) {
+            function setGoal(goal) {
                 if (!liveGoal || !liveGoalText) return;
+                const objective = goal?.objective;
                 const text = typeof objective === "string" ? objective.trim() : "";
                 liveGoalText.textContent = text;
                 liveGoal.hidden = !text;
+                const details = [];
+                if (typeof goal?.status === "string" && goal.status) details.push(goal.status.replace(/([A-Z])/g, " $1").toLowerCase());
+                if (Number.isFinite(goal?.tokensUsed)) {
+                    const budget = Number.isFinite(goal.tokenBudget) ? " / " + goal.tokenBudget.toLocaleString() : "";
+                    details.push(goal.tokensUsed.toLocaleString() + budget + " tokens");
+                }
+                liveGoal.querySelector("[data-goal-detail]").textContent = details.join(" · ");
+                refreshPane();
             }
 
             function eventOrder(event, fallbackOrder) {
@@ -1896,12 +1929,12 @@
             function handleGoalUpdated(payload, order) {
                 if (!applyGoalOrder(order)) return;
                 const goal = (payload && payload.goal) || {};
-                setGoal(goal.objective || "");
+                setGoal(goal);
             }
 
             function handleGoalCleared(order) {
                 if (!applyGoalOrder(order)) return;
-                setGoal("");
+                setGoal(null);
             }
 
             function handlePlanUpdated(payload, order) {
@@ -2229,9 +2262,7 @@
                 bump();
                 let payload;
                 try { payload = JSON.parse(event.data); } catch { payload = {}; }
-                if (payload && typeof payload.statusText === "string" && payload.statusText.trim()) {
-                    workingText = payload.statusText.trim();
-                }
+                setStatus(payload?.statusBullets);
                 setState(payload && payload.working ? "working" : "idle");
                 if (!payload || !payload.working) clearTurnNotice();
             }

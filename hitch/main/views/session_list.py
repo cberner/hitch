@@ -19,10 +19,11 @@ from openai_codex import CodexError
 
 from hitch.main.models import (
     Project,
+    SessionMetadata,
     SwarmBoard,
 )
 from hitch.main.runtime import app_server_pool, reconciliation
-from hitch.main.sessions import session_index
+from hitch.main.sessions import agent_status, session_index
 from hitch.main.sessions.project_visibility import (
     _filter_session_metadata_by_project_visibility,
     _session_list_title,
@@ -424,9 +425,7 @@ def usage_refresh(request: HttpRequest) -> HttpResponse:
     _apply_cookie_updates(response, usage_context.cookie_updates)
     return common._prevent_stale_cache(response)
 
-def _visible_swarm_boards(request: HttpRequest) -> QuerySet[SwarmBoard]:
-    settings = _stored_settings(request)
-    visibility = _session_project_visibility_for_settings(settings, list(Project.objects.all()))
+def _visible_swarm_boards(visibility: SessionProjectVisibility) -> QuerySet[SwarmBoard]:
     boards = SwarmBoard.with_participants()
     if visibility.project_ids is not None:
         boards = boards.filter(project_id__in=visibility.project_ids)
@@ -436,7 +435,8 @@ def _visible_swarm_boards(request: HttpRequest) -> QuerySet[SwarmBoard]:
 @require_http_methods(["POST"])
 @transaction.atomic
 def archive_swarm_board(request: HttpRequest, board_id: int) -> HttpResponse:
-    board = get_object_or_404(_visible_swarm_boards(request), pk=board_id)
+    visibility = _session_project_visibility_for_settings(_stored_settings(request), list(Project.objects.all()))
+    board = get_object_or_404(_visible_swarm_boards(visibility), pk=board_id)
     if board.can_archive_from_page:
         board.archive()
     return redirect(reverse("swarm", query={"board": board.pk}, fragment="conversation"))
@@ -444,7 +444,12 @@ def archive_swarm_board(request: HttpRequest, board_id: int) -> HttpResponse:
 
 @require_http_methods(["GET"])
 def swarm(request: HttpRequest) -> HttpResponse:
-    boards = _visible_swarm_boards(request).select_related("project").annotate(
+    visibility = _session_project_visibility_for_settings(_stored_settings(request), list(Project.objects.all()))
+    sessions = SessionMetadata.all_hosts.filter(
+        Q(promoted=True) | ~Q(codex_thread_source="subagent"), codex_archived=False,
+    )
+    sessions = _filter_session_metadata_by_project_visibility(sessions, visibility)
+    boards = _visible_swarm_boards(visibility).select_related("project").annotate(
         latest=Max("messages__created_at"), total=Count("messages"),
     ).order_by("-latest", "-pk")
     channels = list(boards)
@@ -460,6 +465,7 @@ def swarm(request: HttpRequest) -> HttpResponse:
     template = "_swarm_conversations.html" if request.GET.get("fragment") == "1" else "swarm.html"
     return common._prevent_stale_cache(render(request, template, {
         "settings_url": reverse("update_settings"),
+        "active_sessions": agent_status.for_swarm(sessions),
         "groups": [
             ("Message boards", [row for row in channels if not row.first_id and not row.archived]),
             ("Direct messages", [row for row in channels if row.first_id and not row.archived]),

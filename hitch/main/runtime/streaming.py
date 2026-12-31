@@ -33,6 +33,7 @@ from hitch.main.models import CodexInstance
 from hitch.main.runtime import codex_events, codex_pool, reconciliation
 from hitch.main.runtime.db import run_ignoring_database_locks
 from hitch.main.runtime.sdk_values import is_nonbool_int
+from hitch.main.sessions import agent_status
 
 # Cadence at which we re-poll the events file when it has no new bytes. Short
 # enough that streamed deltas surface in near-real-time; long enough not to
@@ -147,10 +148,7 @@ def stream_for_instance(
     EventSource explicitly rather than relying on the connection close.
     """
     yield b"retry: 2000\n\n"
-    yield _heartbeat_frame(
-        working=True,
-        status_text="",
-    )
+    yield _heartbeat_frame(instance.thread_id, working=True)
 
     path = Path(instance.events_path)
     started = time.monotonic()
@@ -163,10 +161,7 @@ def stream_for_instance(
             yield _end_frame("missing")
             return
         if time.monotonic() - last_heartbeat >= _HEARTBEAT_INTERVAL:
-            yield _heartbeat_frame(
-                working=True,
-                status_text="",
-            )
+            yield _heartbeat_frame(instance.thread_id, working=True)
             last_heartbeat = time.monotonic()
         time.sleep(_POLL_INTERVAL)
 
@@ -189,6 +184,9 @@ def stream_for_instance(
                 state = None
             elif chunk:
                 buffer = yield from _emit_complete_lines(buffer + chunk)
+            if time.monotonic() - last_heartbeat >= _HEARTBEAT_INTERVAL:
+                yield _heartbeat_frame(instance.thread_id, working=True)
+                last_heartbeat = time.monotonic()
             if chunk:
                 continue
 
@@ -204,12 +202,6 @@ def stream_for_instance(
                 yield _end_frame("timeout")
                 return
 
-            if time.monotonic() - last_heartbeat >= _HEARTBEAT_INTERVAL:
-                yield _heartbeat_frame(
-                    working=True,
-                    status_text="",
-                )
-                last_heartbeat = time.monotonic()
             time.sleep(_POLL_INTERVAL)
 
 
@@ -225,7 +217,7 @@ def capacity_limited_stream(stream: Iterator[bytes]) -> Iterator[bytes]:
         LONG_REQUEST_SLOTS.release()
 
 
-def idle_stream() -> Iterator[bytes]:
+def idle_stream(thread_id: str) -> Iterator[bytes]:
     """Send one idle heartbeat and direct the client to reconnect shortly.
 
     ``session_stream`` validates the page's worker baseline on every
@@ -233,7 +225,7 @@ def idle_stream() -> Iterator[bytes]:
     without holding one blocking WSGI thread per idle browser tab.
     """
     yield f"retry: {_IDLE_RECONNECT_MILLISECONDS}\n\n".encode()
-    yield _heartbeat_frame(working=False)
+    yield _heartbeat_frame(thread_id, working=False)
     yield _reconnect_frame()
 
 
@@ -476,14 +468,8 @@ def _end_frame(status: str) -> bytes:
     return b"event: end\ndata: " + json.dumps({"status": status}).encode("utf-8") + b"\n\n"
 
 
-def _heartbeat_frame(
-    *,
-    working: bool,
-    status_text: str = "",
-) -> bytes:
-    payload_data: dict[str, Any] = {"working": working}
-    if status_text:
-        payload_data["statusText"] = status_text
+def _heartbeat_frame(thread_id: str, *, working: bool) -> bytes:
+    payload_data = {"working": working, "statusBullets": agent_status.for_thread(thread_id)}
     payload = json.dumps(payload_data).encode("utf-8")
     return b"event: heartbeat\ndata: " + payload + b"\n\n"
 

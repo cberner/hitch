@@ -13,6 +13,7 @@ from openai_codex import Codex
 from openai_codex.errors import InvalidRequestError
 
 from hitch.main import swarm
+from hitch.main.models import SessionMetadata
 from hitch.main.runtime import quota_watch, session_tool
 from hitch.main.sessions import session_index
 from hitch.main.sessions.agent_tasks import PR_AGENT_KINDS, PR_PUBLISH_AGENT_KIND, PR_WATCH_AGENT_KIND
@@ -85,6 +86,8 @@ def handle_dynamic_tool_call(params: dict[str, Any] | None, context: ToolContext
         namespace = _HITCH_NAMESPACE
     if not isinstance(namespace, str) or not isinstance(tool_name, str):
         return _tool_response("tool namespace and name are required", success=False)
+    if tool_name == "status" and params.get("threadId", context.thread_id) != context.thread_id:
+        return _tool_response("Only the owning thread can update status.", success=False)
     # Older threads retain their immutable standalone rename registration.
     if namespace == _HITCH_NAMESPACE and tool_name == "rename_session":
         args = params.get("arguments")
@@ -157,6 +160,19 @@ def _handle_session(arguments: dict[str, Any], context: ToolContext) -> str:
         raise HitchToolError("current session is archived or unknown") from exc
     session_index.update_cached_name(context.thread_id, name)
     return f"Renamed current session to: {name}"
+
+
+def _handle_status(arguments: dict[str, Any], context: ToolContext) -> str:
+    bullets = arguments.get("bullets")
+    if set(arguments) != {"bullets"} or not isinstance(bullets, list) or any(
+        not isinstance(item, str) or not item.strip() for item in bullets
+    ):
+        raise HitchToolError("Supply only bullets, a list of nonempty strings. Use [] to clear.")
+    if not SessionMetadata.objects.filter(thread_id=context.thread_id, codex_archived=False).update(
+        status_bullets=[item.strip() for item in bullets],
+    ):
+        raise HitchToolError("Current session is archived or unavailable.")
+    return "Status updated." if bullets else "Status cleared."
 
 
 def _handle_quota(arguments: dict[str, Any], context: ToolContext) -> str:
@@ -349,6 +365,22 @@ _TOOLS: dict[tuple[str, str], HitchTool] = {
             "additionalProperties": False,
         },
         handler=lambda args, context: json.dumps(swarm.dm(context.thread_id, args)),
+    ),
+    (_HITCH_NAMESPACE, "status"): HitchTool(
+        namespace=_HITCH_NAMESPACE,
+        name="status",
+        description=(
+            "Replace this session's persistent status in the session pane and Swarm. "
+            "Send the complete current list of short plain-text bullets, or [] to clear it. "
+            "Hitch shows watched PR readiness automatically."
+        ),
+        input_schema={
+            "type": "object",
+            "properties": {"bullets": {"type": "array", "items": {"type": "string", "minLength": 1}}},
+            "required": ["bullets"],
+            "additionalProperties": False,
+        },
+        handler=_handle_status,
     ),
     (_HITCH_NAMESPACE, _SESSION_TOOL): HitchTool(
         namespace=_HITCH_NAMESPACE,

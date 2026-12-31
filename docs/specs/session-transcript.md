@@ -245,6 +245,16 @@ space used by repetitive reasoning, command, file-change, and web-search activit
   signs remain prose because they are ambiguous, malformed TeX remains visible
   as its source, and the renderer does not trust TeX commands that request
   external resources or unsafe HTML.
+- `ST-status-pane` Show the agent's current status, native thread goal and
+  current worker's task checklist in a sticky pane, omitting empty sections.
+  Collapse it to a summary on small screens. Keep handoffs visible while idle
+  and refresh from stream heartbeats. Show goal state and token usage when
+  available. Save the last goal and plan events on worker completion so large
+  session previews can restore them without scanning historical worker logs.
+  A cleared goal stays cleared across turns. A plan belongs to one worker.
+- `ST-merge-readiness` Show a ready-to-merge bullet only while the current
+  active PR watch reports ready. A changed result, closed PR or stopped
+  watch removes this automatic bullet without clearing agent notes.
 - `ST-mobile-navigation`: On mobile, the session title and both menus stay
   visible and usable while the transcript jumps to recent messages, follows
   live updates, or loads earlier history. Keep the task plan below the header.

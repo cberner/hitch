@@ -161,6 +161,7 @@ class SessionMetadata(HostOwned):
     codex_thread_source = models.CharField(max_length=64, blank=True, default="")
     codex_last_synced_at = models.DateTimeField(null=True, blank=True, db_index=True)
     quota_watch = models.JSONField(null=True, blank=True)
+    status_bullets = models.JSONField(default=list, blank=True)
     usage_last_checked_at = models.DateTimeField(null=True, blank=True, db_index=True)
     derived_stage = models.CharField(max_length=32, blank=True, default="", db_index=True)
     derived_stage_source_mtime_ns = models.PositiveBigIntegerField(default=0)
@@ -349,6 +350,7 @@ class CodexInstance(HostOwned):
     # SDK interrupt" to SIGKILL. Null means no Stop has been issued yet.
     interrupt_requested_at = models.DateTimeField(null=True, blank=True)
     error = models.TextField(blank=True, default="")
+    pane_events = models.JSONField(default=dict, blank=True)
     # Preserve the SDK's machine-readable terminal error alongside the message
     # rendered to users. Depending on the Codex error variant this is either a
     # string discriminator or an object with structured details.

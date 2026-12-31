@@ -38,7 +38,7 @@
     <main data-session-main
           data-stream-url="{{ stream_url }}"
           data-history-partial="{{ history_partial|yesno:'true,false' }}"
-          class="{% if task_plan.visible %}has-task-plan{% endif %}">
+          class="{% if status_bullets or goal.objective or task_plan.visible %}has-task-plan{% endif %}">
         {% if messages %}
         <div class="session-messages" role="alert" aria-live="polite">
             {% for message in messages %}
@@ -52,14 +52,24 @@
                data-event-seq="{% if task_plan %}{{ task_plan.event_seq }}{% else %}0{% endif %}"
                data-fallback-order="{% if task_plan %}{{ task_plan.fallback_order }}{% else %}0{% endif %}"
                data-expanded="false"
-               aria-label="Current task plan"
-               {% if not task_plan.visible %}hidden{% endif %}>
+               aria-label="Agent status"
+               {% if not status_bullets and not goal.objective and not task_plan.visible %}hidden{% endif %}>
             <button type="button" class="task-plan-toggle" data-task-plan-toggle aria-expanded="false">
-                <span class="task-plan-toggle-label">Current</span>
-                <span class="task-plan-current" data-task-plan-current>{% if task_plan %}{{ task_plan.current }}{% endif %}</span>
+                <span class="task-plan-toggle-label">Status</span>
+                <span class="task-plan-current" data-task-plan-current>{% firstof status_bullets.0 task_plan.current goal.objective %}</span>
             </button>
             <div class="task-plan-card" data-task-plan-card>
-                <div class="task-plan-header">Task Plan</div>
+                <section data-agent-status {% if not status_bullets %}hidden{% endif %} aria-live="polite">
+                    <div class="task-plan-header">Status</div>
+                    <ul>{% for bullet in status_bullets %}<li>{{ bullet }}</li>{% endfor %}</ul>
+                </section>
+                <section data-live-goal {% if not goal.objective %}hidden{% endif %}>
+                    <div class="task-plan-header">Goal</div>
+                    <div data-live-goal-text>{{ goal.objective }}</div>
+                    <small data-goal-detail></small>
+                </section>
+                {{ goal|json_script:"initial-goal" }}
+                <div class="task-plan-header" data-tasks-heading {% if not task_plan.visible %}hidden{% endif %}>Tasks</div>
                 <div class="task-plan-explanation"
                      data-task-plan-explanation
                      {% if not task_plan.explanation %}hidden{% endif %}>{% if task_plan %}{{ task_plan.explanation }}{% endif %}</div>
@@ -246,10 +256,6 @@
                 <summary><span data-turn-notice-title role="status" aria-live="polite"></span></summary>
                 <div class="turn-notice-body" data-turn-notice-body></div>
             </details>
-            <span class="live-goal" data-live-goal {% if not active_worker or not goal_objective %}hidden{% endif %}>
-                <span class="live-goal-label">Goal</span>
-                <span class="live-goal-text" data-live-goal-text>{{ goal_objective }}</span>
-            </span>
             <span class="pr-progress" data-pr-progress {% if not pr_watch_progress %}hidden{% endif %}>
                 {% for gate in pr_watch_progress %}
                 <span class="pr-gate"

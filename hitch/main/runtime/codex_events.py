@@ -103,6 +103,15 @@ def prune_diff_events(events_path: str | Path) -> int:
 class _GoalEvent:
     order: tuple[int, int, int]
     objective: str | None
+    status: str = ""
+    tokens_used: int | None = None
+    token_budget: int | None = None
+
+    def as_context(self) -> dict[str, Any]:
+        return {
+            "order": self.order, "objective": self.objective or "", "status": self.status,
+            "tokensUsed": self.tokens_used, "tokenBudget": self.token_budget,
+        }
 
 
 @dataclass(frozen=True)
@@ -124,13 +133,36 @@ class _TaskPlanEvent:
     snapshot: TaskPlanSnapshot
 
 
-def latest_goal_for_thread(thread_id: str) -> str:
+def cache_pane_event(instance: CodexInstance, event: dict[str, Any]) -> None:
+    """Retain the latest native events for bounded, paginated transcript loads."""
+    if event["method"] in GOAL_METHODS:
+        key = "goal"
+        if _goal_event_from_event(event, instance.thread_id, 0) is None:
+            return
+    else:
+        key = "plan"
+        if _task_plan_event_from_event(event, instance.thread_id, 0) is None:
+            return
+    previous = instance.pane_events.get(key)
+    if not previous or _event_order(previous, 0) <= _event_order(event, 0):
+        instance.pane_events[key] = event
+
+
+def cached_pane(thread_id: str) -> tuple[_GoalEvent | None, TaskPlanSnapshot | None]:
+    workers = CodexInstance.objects.filter(thread_id=thread_id).order_by("-pk")
+    goal = workers.filter(pane_events__has_key="goal").values_list("pane_events__goal", flat=True).first()
+    plan = workers.values_list("pane_events__plan", flat=True).first()
+    task = _task_plan_event_from_event(plan, thread_id, 0) if plan else None
+    return _goal_event_from_event(goal, thread_id, 0) if goal else None, task.snapshot if task else None
+
+
+def latest_goal_for_thread(thread_id: str) -> _GoalEvent | None:
     paths = (
         CodexInstance.objects.filter(thread_id=thread_id)
         .order_by("pk")
         .values_list("events_path", flat=True)
     )
-    return latest_goal_from_event_paths(paths, thread_id=thread_id) or ""
+    return _latest_goal_event_from_event_paths(paths, thread_id=thread_id)
 
 
 def latest_goal_from_event_paths(paths: Iterable[str | Path], *, thread_id: str) -> str | None:
@@ -236,6 +268,9 @@ def _goal_event_from_event(event: dict[str, Any], thread_id: str, fallback_order
     return _GoalEvent(
         order=order,
         objective=objective.strip() or None,
+        status=goal["status"] if isinstance(goal.get("status"), str) else "",
+        tokens_used=_int_field(goal, "tokensUsed"),
+        token_budget=_int_field(goal, "tokenBudget"),
     )
 
 
