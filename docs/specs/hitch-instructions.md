@@ -17,6 +17,8 @@ setting, separately from personal/project instructions and user messages.
 - `HI-session-name` Default guidance asks Codex to use `hitch.session` with
   `action=rename` within the first two minutes of a new task. Describe the
   task in a few words and preserve any title the user chose.
+- `HI-task-checklist` Default guidance asks Codex to keep the task checklist
+  current with `update_plan` during multi-step tasks.
 - `HI-status` When `hitch.status` is available, suggest up to 5 concise
   bullets about current work, blockers, human next steps and caveats.
   Replace stale notes and clear them when nothing remains. Leave watched

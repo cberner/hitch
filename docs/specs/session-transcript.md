@@ -237,6 +237,9 @@ space used by repetitive reasoning, command, file-change, and web-search activit
   signs remain prose because they are ambiguous, malformed TeX remains visible
   as its source, and the renderer does not trust TeX commands that request
   external resources or unsafe HTML.
+- `ST-task-checklist` Enable Codex's native `update_plan` tool for new and
+  resumed worker turns. Use `turn/plan/updated` events to populate the task
+  checklist. This leaves the turn in its ordinary coding mode.
 - `ST-status-pane` Show the agent's current status, native thread goal and
   current worker's task checklist in a sticky pane, omitting empty sections.
   Collapse it to a summary on small screens. Keep handoffs visible while idle

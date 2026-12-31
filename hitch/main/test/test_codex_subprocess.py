@@ -4638,7 +4638,7 @@ class CodexWorkerCommandTests(TestCase):
 
 
     @patch("hitch.main.management.commands.codex_worker.Codex")
-    def test_worker_enables_default_mode_user_input(
+    def test_worker_enables_user_input_and_task_checklists(
         self, mock_codex: MagicMock
     ) -> None:
         codex_ctx = mock_codex.return_value.__enter__.return_value
@@ -4668,7 +4668,7 @@ class CodexWorkerCommandTests(TestCase):
             self.assertEqual(
                 config.config_overrides[:-1],
                 ("features.memories=false", "features.default_mode_request_user_input=true",
-                 "features.step_model_switching=true"),
+                 "features.step_model_switching=true", "tools.update_plan.enabled=true"),
             )
 
     @patch("hitch.main.management.commands.codex_worker.Codex")
@@ -5043,7 +5043,7 @@ class CodexWorkerCommandTests(TestCase):
         self.assertEqual(
             config.config_overrides[:-1],
             ("features.memories=false", "features.default_mode_request_user_input=true",
-             "features.step_model_switching=true"),
+             "features.step_model_switching=true", "tools.update_plan.enabled=true"),
         )
 
     @patch("hitch.main.management.commands.codex_worker.Codex")
