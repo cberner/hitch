@@ -23,6 +23,7 @@ from hitch.main.models import (
     SessionMetadata,
 )
 from hitch.main.runtime import codex_events
+from hitch.main.runtime.api import operation
 from hitch.main.sessions import checkout_protection
 from hitch.main.sessions.checkout_protection import ARCHIVED_USER_SESSION_MIN_AGE
 from hitch.main.worktrees import (
@@ -147,12 +148,8 @@ def _prune_oversized_finished_event_logs() -> int:
         return 0
     events_dir = Path(configured_events_dir).resolve()
     total_freed = 0
-    paths = (
-        CodexInstance.objects.exclude(status__in=CodexInstance.ACTIVE_STATUSES)
-        .exclude(events_path="")
-        .values_list("events_path", flat=True)
-    )
-    for raw_path in paths.iterator():
+    paths = _finished_events()
+    for raw_path in paths:
         try:
             path = Path(raw_path).resolve()
             if not path.is_relative_to(events_dir):
@@ -207,6 +204,7 @@ def _cleanup_candidates(*, now: datetime) -> list[_CleanupCandidate]:
     )
 
 
+@operation("checkouts/candidates")
 def _session_metadata_rows() -> list[SessionMetadata]:
     return list(
         SessionMetadata.objects.exclude(cwd="")
@@ -313,6 +311,7 @@ def _max_allowed_percent() -> float:
     return _validated_max_allowed_percent(raw, setting_name="HITCH_MAX_ALLOWED_DISK_SPACE_PERCENT")
 
 
+@operation("settings/disk")
 def _saved_max_allowed_percent() -> float | None:
     try:
         saved = (
@@ -410,3 +409,13 @@ def _allocated_size(stat_result: os.stat_result) -> int:
     if isinstance(blocks, int) and blocks > 0:
         return blocks * 512
     return stat_result.st_size
+
+
+@operation("workers/finished-events")
+def _finished_events() -> list[str]:
+    paths = (
+        CodexInstance.objects.exclude(status__in=CodexInstance.ACTIVE_STATUSES)
+        .exclude(events_path="")
+        .values_list("events_path", flat=True)
+    )
+    return list(paths)

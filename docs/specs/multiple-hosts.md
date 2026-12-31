@@ -18,6 +18,13 @@ only the authenticated central HTTP API. Remote daemons need no inbound port.
   locally before migration or serving. A mismatch blocks startup and
   worktree cleanup. Reversing the checkout migration restores the migrating
   host's paths and requires a checkout on that host for every project.
+- `HOST-api` Shared state operations use authenticated, versioned JSON
+  requests with named arguments. Validate arguments on the server and
+  derive the calling host from the authenticated connection. Only the
+  central server executes database queries and owns transactions. Never
+  accept caller-supplied SQL or replay a write on a lost response. Keep
+  browser login sessions on the server and forward identity to the owner.
+  Poll and reply may carry binary data for browser traffic.
 - `HOST-project` A project may have one default checkout on each host. Link
   each checkout explicitly. Project settings, visibility, prompt history and
   Swarm follow the project ID. Matching filesystem paths alone confer no

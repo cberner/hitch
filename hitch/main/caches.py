@@ -15,7 +15,7 @@ from datetime import datetime, timedelta
 from types import SimpleNamespace
 from typing import Any, NamedTuple
 
-from django.db import close_old_connections, transaction
+from django.db import close_old_connections
 from django.utils import timezone
 from openai_codex import Codex, CodexError
 from openai_codex.generated.v2_all import (
@@ -25,6 +25,7 @@ from openai_codex.generated.v2_all import (
 
 from hitch.main.models import current_host
 from hitch.main.runtime import app_server_pool, rate_limit
+from hitch.main.runtime.api import after_commit
 
 logger = logging.getLogger(__name__)
 
@@ -179,7 +180,7 @@ def _cached_models_for_session_detail(*, enable_memories: bool) -> list[Any]:
 def _schedule_models_refresh(*, enable_memories: bool) -> None:
     if not _models_refresh_needed(enable_memories=enable_memories):
         return
-    transaction.on_commit(
+    after_commit(
         lambda: _start_models_refresh_thread(enable_memories=enable_memories)
     )
 
@@ -245,7 +246,7 @@ def _rate_limits_for_usage_context(*, enable_memories: bool) -> _RateLimitsUsage
 def _schedule_rate_limits_refresh(*, enable_memories: bool) -> None:
     if not _rate_limits_refresh_needed():
         return
-    transaction.on_commit(
+    after_commit(
         lambda: _start_rate_limits_refresh_thread(enable_memories=enable_memories)
     )
 

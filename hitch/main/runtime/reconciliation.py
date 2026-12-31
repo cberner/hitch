@@ -14,14 +14,15 @@ import os
 import signal
 import sys
 from collections.abc import Iterable
-from datetime import timedelta
+from datetime import datetime, timedelta
 from pathlib import Path
 
 from django.conf import settings
 from django.utils import timezone
 
 from hitch.main.models import CodexInstance
-from hitch.main.runtime import codex_pool, rate_limit, systemd_isolation, worker_errors
+from hitch.main.runtime import codex_pool, rate_limit, shared, systemd_isolation, worker_errors
+from hitch.main.runtime.api import operation
 
 logger = logging.getLogger(__name__)
 
@@ -46,9 +47,7 @@ def reconcile_dead() -> int:
     failed so the UI doesn't show a permanently-pending turn.
     """
     codex_pool._reap_finished_workers()
-    pending = CodexInstance.objects.filter(
-        status__in=CodexInstance.ACTIVE_STATUSES
-    )
+    pending = shared.active()
     updated = _mark_dead_instances_failed(pending)
     reconcile_orphaned_workers()
     codex_pool.retry_failed_input_image_cleanups()
@@ -149,9 +148,7 @@ def reconcile_orphaned_workers() -> int:
     try:
         rows = {
             pk: (host_id, status, ended_at)
-            for pk, host_id, status, ended_at in CodexInstance.all_hosts.filter(
-                pk__in=instance_ids
-            ).values_list("pk", "host_id", "status", "ended_at")
+            for pk, host_id, status, ended_at in _worker_statuses(instance_ids)
         }
     except Exception:
         # Never kill on incomplete information: if the DB read fails (e.g. it is
@@ -194,7 +191,7 @@ def _kill_orphaned_worker(pid: int, instance_id: int) -> bool:
     """Force-kill a leaked worker (and its app-server child); report success."""
     instance = None
     try:
-        instance = CodexInstance.objects.filter(pk=instance_id).first()
+        instance = shared.find(instance_id)
     except Exception:
         codex_pool.logger.exception("could not load instance %s for orphan reap", instance_id)
     scope_unit = instance.systemd_scope_unit if instance is not None else None
@@ -445,9 +442,7 @@ def reap_orphaned_app_servers(*, proc_root: Path = Path("/proc")) -> int:
     if not matched:
         return 0
     owner_pids = {os.getpid()}
-    for instance in CodexInstance.objects.filter(
-        status__in=CodexInstance.ACTIVE_STATUSES
-    ):
+    for instance in shared.active():
         if instance.pid > 0 and codex_pool.worker_is_alive(instance):
             owner_pids.add(instance.pid)
     killed = 0
@@ -532,7 +527,7 @@ def _finalize_reaped_instance(instance_id: int) -> None:
       the UI keeps actionable cards no worker can answer;
     """
     try:
-        instance = CodexInstance.objects.filter(pk=instance_id).first()
+        instance = shared.find(instance_id)
     except Exception:
         codex_pool.logger.exception("could not load reaped instance %s for finalize", instance_id)
         return
@@ -576,10 +571,7 @@ def reconcile_dead_for_thread(thread_id: str) -> int:
     opening a stale session repairs it without doing a full active-worker scan.
     """
     codex_pool._reap_finished_workers()
-    pending = CodexInstance.objects.filter(
-        thread_id=thread_id,
-        status__in=CodexInstance.ACTIVE_STATUSES,
-    )
+    pending = shared.active(thread_id)
     updated = _mark_dead_instances_failed(pending)
     if updated:
         _reconcile_orphaned_workers_if_due()
@@ -607,14 +599,7 @@ def _mark_dead_instances_failed(pending: Iterable[CodexInstance]) -> int:
         # reached a terminal state in the gap between the queryset read and this
         # write is preserved rather than retroactively rewritten as failed (and
         # incorrectly treated as a failure). Mirrors ``_mark_failed``.
-        rows = CodexInstance.objects.filter(
-            pk=instance.pk,
-            status__in=CodexInstance.ACTIVE_STATUSES,
-        ).update(
-            status=CodexInstance.STATUS_FAILED,
-            error=error,
-            ended_at=now,
-        )
+        rows = shared.finish(instance.pk, "failed", now, error)
         if rows == 0:
             # The worker reached a terminal state in the gap. Preserve its
             # status (don't count it as a kill), but still run finish routing:
@@ -622,7 +607,7 @@ def _mark_dead_instances_failed(pending: Iterable[CodexInstance]) -> int:
             # would otherwise leave stale PR state. The update is
             # idempotent, so a worker that already notified is a no-op.
             try:
-                instance.refresh_from_db()
+                shared.refresh(instance)
             except CodexInstance.DoesNotExist:
                 continue
             if instance.status in (
@@ -633,7 +618,7 @@ def _mark_dead_instances_failed(pending: Iterable[CodexInstance]) -> int:
                 codex_pool.cleanup_requested_input_images_for(instance)
             continue
         codex_pool._resolve_dangling_requests(instance.pk)
-        instance.refresh_from_db()
+        shared.refresh(instance)
         # A dead worker cannot run its own completion hook. Preserve the turn's
         # terminal activity in the cached index before routing the failure.
         codex_pool._record_session_activity(instance)
@@ -652,12 +637,7 @@ def _prune_reaped_workers() -> None:
         reaped_workers = set(codex_pool._REAPED_WORKERS)
     if not reaped_workers:
         return
-    active_workers = set(
-        CodexInstance.objects.filter(
-            pk__in=[instance_id for _, instance_id in reaped_workers],
-            status__in=CodexInstance.ACTIVE_STATUSES,
-        ).values_list("pid", "pk")
-    )
+    active_workers = _active_pids([pk for _, pk in reaped_workers])
     with codex_pool._TRACKED_WORKER_PROCS_LOCK:
         codex_pool._REAPED_WORKERS.intersection_update(active_workers)
 
@@ -670,3 +650,15 @@ def _update_completed_turn_pr(instance: CodexInstance) -> None:
         codex_pool.logger.exception(
             "failed to update PR state for reconciled instance %s", instance.pk
         )
+
+
+@operation("workers/reconcile")
+def _worker_statuses(instance_ids: set[int]) -> list[tuple[int, str, str, datetime | None]]:
+    return list(CodexInstance.all_hosts.filter(pk__in=instance_ids).values_list("pk", "host_id", "status", "ended_at"))
+
+
+@operation("workers/active-pids")
+def _active_pids(ids: list[int]) -> set[tuple[int, int]]:
+    return set(CodexInstance.objects.filter(
+        pk__in=ids, status__in=CodexInstance.ACTIVE_STATUSES,
+    ).values_list("pid", "pk"))

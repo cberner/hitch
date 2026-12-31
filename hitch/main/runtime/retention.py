@@ -18,6 +18,7 @@ from typing import NamedTuple
 from django.utils import timezone
 
 from hitch.main.models import RefreshThrottle
+from hitch.main.runtime.api import operation
 
 logger = logging.getLogger(__name__)
 
@@ -35,6 +36,7 @@ class RetentionResult(NamedTuple):
     throttles_deleted: int
 
 
+@operation("throttles/prune")
 def run_retention_sweep(*, now: datetime | None = None) -> RetentionResult:
     """Delete stale throttle rows older than the cutoff."""
     cutoff = (now or timezone.now()) - RETENTION_AGE

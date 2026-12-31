@@ -18,7 +18,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, NamedTuple
 
-from django.db import close_old_connections, transaction
+from django.db import close_old_connections
 from django.utils import timezone
 from openai_codex import Codex, CodexError
 from openai_codex.errors import InvalidRequestError
@@ -30,7 +30,8 @@ from hitch.main.models import (
     SessionMetadata,
     current_host,
 )
-from hitch.main.runtime import app_server_pool, rollout
+from hitch.main.runtime import app_server_pool, rollout, shared
+from hitch.main.runtime.api import after_commit, operation
 from hitch.main.runtime.rollout_state import (
     _rollout_file_state_from_value,
     _rollout_path_for,
@@ -148,7 +149,7 @@ def _cached_token_usage_numbers_for_rollout(
     rollout_state = _rollout_file_state_from_value(str(rollout_path))
     if rollout_state is None:
         return None
-    cache = ArchivedSessionTokenUsage.objects.filter(thread_id=thread_id).first()
+    cache = _cached_usage(thread_id)
     if (
         cache is None
         or not _cached_token_usage_logic_is_current(cache)
@@ -182,7 +183,7 @@ def _token_usage_snapshot_for(
     # mismatch on the next read and triggers a re-parse.
     rollout_state = _rollout_file_state_from_value(getattr(thread, "path", None))
     cached = (
-        ArchivedSessionTokenUsage.objects.filter(thread_id=thread_id).first()
+        _cached_usage(thread_id)
         if cached_usage is _MISSING_TOKEN_USAGE_CACHE
         else cached_usage
     )
@@ -207,16 +208,8 @@ def _token_usage_snapshot_for(
             "usage": _token_usage_from_cache(cached),
             "daily_usage": _daily_token_usage_from_cache(cached),
         }
-    cached, _created = ArchivedSessionTokenUsage.objects.update_or_create(
-        thread_id=thread_id,
-        defaults={
-            **_token_usage_cache_defaults(
-                rollout_path,
-                rollout_state.mtime_ns if rollout_state is not None else 0,
-                usage,
-            ),
-            "daily_usage": daily_usage,
-        },
+    cached = _report_usage(
+        thread_id, str(rollout_path), rollout_state.mtime_ns if rollout_state is not None else 0, usage, daily_usage,
     )
     return {"usage": _token_usage_from_cache(cached), "daily_usage": daily_usage}
 
@@ -484,7 +477,7 @@ def _schedule_usage_token_refresh(metadata_rows: list[SessionMetadata]) -> None:
     candidates = _usage_token_refresh_candidates(metadata_rows)
     if not candidates:
         return
-    transaction.on_commit(lambda: _start_usage_token_refresh_thread(candidates))
+    after_commit(lambda: _start_usage_token_refresh_thread(candidates))
 
 
 def _usage_token_refresh_candidates(
@@ -663,7 +656,7 @@ def _refresh_usage_token_cache_best_effort(
                                     )
                                 )
                             if projects is None:
-                                projects = list(Project.objects.all())
+                                projects = shared.projects()
                             refreshed_path = _refresh_missing_usage_metadata_path(
                                 codex, item.thread_id, projects=projects
                             )
@@ -782,12 +775,14 @@ def _refresh_missing_usage_metadata_path(
     return path if isinstance(path, str) else ""
 
 
+@operation("usage/checked")
 def _mark_usage_token_refresh_checked(thread_id: str) -> None:
     SessionMetadata.objects.filter(thread_id=thread_id).update(
         usage_last_checked_at=timezone.now()
     )
 
 
+@operation("usage/checked-batch")
 def _mark_usage_token_refresh_checked_many(thread_ids: Iterable[str]) -> None:
     ids: list[str] = []
     seen: set[str] = set()
@@ -826,15 +821,7 @@ def _rollout_file_parses_as_jsonl(rollout_path: Path) -> bool:
 def _write_zero_token_usage_cache(
     thread_id: str, rollout_path: Path, rollout_mtime_ns: int
 ) -> None:
-    ArchivedSessionTokenUsage.objects.update_or_create(
-        thread_id=thread_id,
-        defaults={
-            **_token_usage_cache_defaults(
-                rollout_path, rollout_mtime_ns, dict.fromkeys(_TOKEN_USAGE_KEYS, 0)
-            ),
-            "daily_usage": {},
-        },
-    )
+    _report_usage(thread_id, str(rollout_path), rollout_mtime_ns, dict.fromkeys(_TOKEN_USAGE_KEYS, 0), {})
 
 
 def _write_missing_path_terminal_token_usage_cache(
@@ -851,17 +838,7 @@ def _write_missing_path_terminal_token_usage_cache(
     else:
         usage = dict.fromkeys(_TOKEN_USAGE_KEYS, 0)
         daily_usage = {}
-    ArchivedSessionTokenUsage.objects.update_or_create(
-        thread_id=thread_id,
-        defaults={
-            **_token_usage_cache_defaults(
-                missing_path or None,
-                0,
-                usage,
-            ),
-            "daily_usage": daily_usage,
-        },
-    )
+    _report_usage(thread_id, missing_path, 0, usage, daily_usage)
 
 
 def _formatted_lifetime_token_usage(
@@ -875,6 +852,7 @@ def _formatted_lifetime_token_usage(
     }
 
 
+@operation("usage/read-batch")
 def _token_usage_caches_by_thread_ids(
     thread_ids: Iterable[str],
 ) -> dict[str, ArchivedSessionTokenUsage]:
@@ -977,3 +955,21 @@ def _chart_segment_percent(value: int, max_total: int) -> int:
     if value <= 0 or max_total <= 0:
         return 0
     return round((value / max_total) * 100)
+
+
+@operation("usage/read")
+def _cached_usage(thread_id: str) -> ArchivedSessionTokenUsage | None:
+    return ArchivedSessionTokenUsage.objects.filter(thread_id=thread_id).first()
+
+
+@operation("usage/report")
+def _report_usage(
+    thread_id: str, path: str, mtime_ns: int, usage: dict[str, int], daily_usage: dict[str, dict[str, int]],
+) -> ArchivedSessionTokenUsage:
+    if SessionMetadata.all_hosts.filter(thread_id=thread_id).exclude(host_id=current_host()).exists():
+        raise ValueError("Usage belongs to another host")
+    cached, _ = ArchivedSessionTokenUsage.objects.update_or_create(
+        thread_id=thread_id,
+        defaults={**_token_usage_cache_defaults(path, mtime_ns, usage), "daily_usage": daily_usage},
+    )
+    return cached

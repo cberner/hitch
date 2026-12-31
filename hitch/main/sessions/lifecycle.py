@@ -14,6 +14,7 @@ from django.conf import settings
 
 from hitch.main import checkouts
 from hitch.main.models import CodexInstance, SessionMetadata, current_host
+from hitch.main.runtime.api import operation
 from hitch.main.runtime.file_locks import FileLease, lock_fd
 
 _session_locks = threading.local()
@@ -58,19 +59,10 @@ def hold(
         return
     try:
         held.add(thread_id)
-        session = SessionMetadata.all_hosts.filter(thread_id=thread_id).values("host_id", "cwd").first()
-        if session and session["host_id"] != current_host():
+        cwd = _checkout_for_session(thread_id)
+        if cwd is None:
             yield False
             return
-        cwd = session["cwd"] if session else ""
-        if not cwd:
-            previous = (
-                CodexInstance.all_hosts.filter(thread_id=thread_id).order_by("-pk").values("host_id", "cwd").first()
-            )
-            if previous and previous["host_id"] != current_host():
-                yield False
-                return
-            cwd = previous["cwd"] if previous else ""
         with checkouts.hold_many((cwd, observed_cwd), blocking=blocking) as acquired:
             yield acquired
     finally:
@@ -78,9 +70,26 @@ def hold(
         lease.release()
 
 
+@operation("sessions/has-active-work")
 def archive_has_active_work(thread_id: str) -> bool:
     """Return whether archiving would strand a visible turn."""
     return CodexInstance.objects.filter(
         thread_id=thread_id,
         status__in=CodexInstance.ACTIVE_STATUSES,
     ).exists()
+
+
+@operation("sessions/checkout")
+def _checkout_for_session(thread_id: str) -> str | None:
+    session = SessionMetadata.all_hosts.filter(thread_id=thread_id).values("host_id", "cwd").first()
+    if session and session["host_id"] != current_host():
+        return None
+    cwd = session["cwd"] if session else ""
+    if not cwd:
+        previous = (
+            CodexInstance.all_hosts.filter(thread_id=thread_id).order_by("-pk").values("host_id", "cwd").first()
+        )
+        if previous and previous["host_id"] != current_host():
+            return None
+        cwd = previous["cwd"] if previous else ""
+    return cwd

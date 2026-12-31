@@ -30,7 +30,8 @@ from typing import Any, BinaryIO
 from django.db import close_old_connections
 
 from hitch.main.models import CodexInstance
-from hitch.main.runtime import codex_events, codex_pool, reconciliation
+from hitch.main.runtime import codex_events, codex_pool, reconciliation, shared
+from hitch.main.runtime.api import operation
 from hitch.main.runtime.db import run_ignoring_database_locks
 from hitch.main.runtime.sdk_values import is_nonbool_int
 from hitch.main.sessions import agent_status
@@ -481,7 +482,7 @@ def _is_done(instance_id: int) -> bool:
     """
     try:
         try:
-            instance = CodexInstance.objects.get(pk=instance_id)
+            instance = shared.worker(instance_id)
         except CodexInstance.DoesNotExist:
             return True
     finally:
@@ -494,6 +495,7 @@ def _is_done(instance_id: int) -> bool:
     return False
 
 
+@operation("workers/status")
 def _current_status(instance_id: int) -> str:
     try:
         try:

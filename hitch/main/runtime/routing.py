@@ -12,14 +12,14 @@ from typing import Any
 
 from django.conf import settings
 from django.db.models import Count
-from django.http import HttpRequest, HttpResponse, HttpResponseBase, StreamingHttpResponse
+from django.http import HttpRequest, HttpResponse, HttpResponseBase, JsonResponse, StreamingHttpResponse
 from django.urls import Resolver404, resolve, reverse
 from django.utils.html import format_html
 from django.views.decorators.csrf import csrf_exempt
 
 from hitch.main.models import CodexInstance, ProjectCheckout, SessionMetadata, UserSettings, current_host
 from hitch.main.runtime import daemon_client, session_tool, streaming
-from hitch.main.runtime.daemon_state import state_request
+from hitch.main.runtime.api import dispatch
 from hitch.main.runtime.input_images import _INPUT_IMAGE_MAX_REQUEST_BYTES
 from hitch.main.sessions.settings_cookies import _SELECTED_PROJECT_COOKIE, _read_cookie, _valid_selected_project_id
 
@@ -183,6 +183,8 @@ def daemon_api(request: HttpRequest, operation: str) -> HttpResponse:
     authorization = request.headers.get("Authorization", "").encode()
     if request.method != "POST" or not token or not secrets.compare_digest(authorization, f"Bearer {token}".encode()):
         return HttpResponse(status=403)
+    if operation not in {"poll", "reply"} and request.content_type != "application/json":
+        return JsonResponse({"error": "expected JSON"}, status=415)
     if operation == "session":
         if not _pending.acquire(blocking=False):
             return HttpResponse(status=503)
@@ -193,8 +195,6 @@ def daemon_api(request: HttpRequest, operation: str) -> HttpResponse:
             _pending.release()
     if operation == "poll":
         return HttpResponse(_poll(host), content_type="application/octet-stream")
-    if operation == "state":
-        return state_request(host, request.read())
     if operation == "reply":
         header, _, chunk = request.read().partition(b"\n")
         try:
@@ -212,7 +212,7 @@ def daemon_api(request: HttpRequest, operation: str) -> HttpResponse:
         except Full:
             return HttpResponse(status=503)
         return HttpResponse()
-    return HttpResponse(status=404)
+    return dispatch(host, operation, request.read())
 
 
 class HostRouter:
@@ -220,7 +220,7 @@ class HostRouter:
         self.get_response = get_response
 
     def __call__(self, request: HttpRequest) -> HttpResponseBase:
-        if settings.HITCH_SERVER_URL or not settings.HITCH_HOSTS or request.path_info.startswith("/_hitch/daemon/"):
+        if settings.HITCH_SERVER_URL or not settings.HITCH_HOSTS or request.path_info.startswith("/_hitch/v1/"):
             return self.get_response(request)
         owner = _owner(request)
         if owner == current_host():
@@ -242,12 +242,19 @@ class HostRouter:
 
 def _forward(request: HttpRequest, owner: str) -> HttpResponseBase:
     headers = {key: request.headers[key] for key in _REQUEST_HEADERS if key in request.headers}
+    # Forward preferences and CSRF cookies, keeping the login session on the origin.
+    if settings.SESSION_COOKIE_NAME in request.COOKIES:
+        headers["Cookie"] = "; ".join(
+            item for item in headers.get("Cookie", "").split(";")
+            if item.partition("=")[0].strip() != settings.SESSION_COOKIE_NAME
+        )
     headers["Host"] = request.get_host()
     body = request.read(_INPUT_IMAGE_MAX_REQUEST_BYTES + 1)
     if len(body) > _INPUT_IMAGE_MAX_REQUEST_BYTES:
         return HttpResponse("Request too large", status=413)
     job = Job(owner, b"")
     header = json.dumps({
+        "user": [request.user.pk, request.user.get_username()] if request.user.is_authenticated else None,
         "id": job.key, "headers": headers, "path": request.get_full_path(), "method": request.method,
         "scheme": request.scheme, "hosts": settings.HITCH_HOSTS,
         "offline": [host for host in settings.HITCH_HOSTS if not online(host)],
@@ -279,3 +286,17 @@ def _forward(request: HttpRequest, owner: str) -> HttpResponseBase:
     for cookie in info["cookies"]:
         response.cookies.load(cookie)
     return response
+
+
+class ForwardedUser:
+    """Authenticate browser requests once at the central origin."""
+
+    def __init__(self, get_response: Callable[[HttpRequest], HttpResponseBase]):
+        self.get_response = get_response
+
+    def __call__(self, request: HttpRequest) -> HttpResponseBase:
+        from django.contrib.auth.models import AnonymousUser, User
+
+        user = request.META.get("hitch.user")
+        request.user = User(pk=user[0], username=user[1]) if user else AnonymousUser()
+        return self.get_response(request)

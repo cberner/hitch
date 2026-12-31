@@ -22,6 +22,8 @@ from typing import Any, ClassVar, NamedTuple, override
 from django.conf import settings
 from django.db import models, transaction
 
+from hitch.main.runtime.api import caller_host
+
 
 class ProjectManager(models.Manager["Project"]):
     @override
@@ -68,9 +70,12 @@ class Project(models.Model):
         ProjectCheckout.objects.create(project=project, repo_path=repo_path, git_common_dir=git_common_dir)
         return project
 
+    remote_checkouts: list[ProjectCheckout] | None = None
+
     @property
     def local_checkout(self) -> ProjectCheckout | None:
-        return next((row for row in self.checkouts.all() if row.host_id == current_host()), None)
+        rows = self.checkouts.all() if self.remote_checkouts is None else self.remote_checkouts
+        return next((row for row in rows if row.host_id == current_host()), None)
 
     @property
     def repo_path(self) -> str:
@@ -95,7 +100,7 @@ class RecentPrompt(models.Model):
 
 
 def current_host() -> str:
-    return str(settings.HITCH_HOST_ID)
+    return caller_host.get() or str(settings.HITCH_HOST_ID)
 
 
 class LocalManager[T: models.Model](models.Manager[T]):

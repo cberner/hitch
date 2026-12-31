@@ -6370,38 +6370,16 @@ class ApprovalHandlerTests(TestCase):
             params={},
         )
 
-        # Simulate the race: the user POSTs the decision after the
-        # initial values_list() read sees an empty decision but before
-        # the timeout UPDATE runs. Patching ``values_list().get`` to
-        # return ``""`` once and then handing control to the UPDATE
-        # path with the real ``accept`` row already written is what
-        # the production race looks like.
-        original_values_list = ApprovalRequest.objects.values_list
-        call_count = {"n": 0}
+        from hitch.main.management.commands import codex_worker
 
-        def _values_list(*args: Any, **kwargs: Any) -> Any:
-            call_count["n"] += 1
-            if call_count["n"] == 1:
-                # First read: row is still pending — flip it to
-                # ``accept`` *after* we hand the empty value back, so
-                # the timeout UPDATE will see ``decision != ""`` and
-                # match zero rows.
-                qs = original_values_list(*args, **kwargs)
+        read = codex_worker._read_decision
 
-                class _Wrap:
-                    def get(self, **q: Any) -> tuple[str, Any]:
-                        result: tuple[str, Any] = qs.get(**q)
-                        ApprovalRequest.objects.filter(pk=approval.pk).update(
-                            decision="accept"
-                        )
-                        return result
+        def accept_after_read(request_id: int) -> tuple[str, Any] | None:
+            pending = read(request_id)
+            ApprovalRequest.objects.filter(pk=request_id).update(decision="accept")
+            return pending
 
-                return _Wrap()
-            return original_values_list(*args, **kwargs)
-
-        with patch.object(
-            ApprovalRequest.objects, "values_list", side_effect=_values_list
-        ):
+        with patch.object(codex_worker, "_read_decision", side_effect=accept_after_read):
             self.assertEqual(_wait_for_decision(approval.pk), "accept")
         approval.refresh_from_db()
         self.assertEqual(approval.decision, "accept")

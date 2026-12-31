@@ -1049,7 +1049,7 @@ class IndexViewTests(TestCase):
             patch("hitch.main.caches._start_models_refresh_thread"),
             patch("hitch.main.caches.threading.Thread") as refresh_thread,
             patch(
-                "hitch.main.caches.transaction.on_commit",
+                "hitch.main.caches.after_commit",
                 side_effect=lambda callback: callback(),
             ),
         ):

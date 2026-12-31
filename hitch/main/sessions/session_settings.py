@@ -23,7 +23,8 @@ from hitch.main.models import (
     SessionMetadata,
     UserSettings,
 )
-from hitch.main.runtime import disk_cleanup
+from hitch.main.runtime import disk_cleanup, shared
+from hitch.main.runtime.api import operation
 from hitch.main.runtime.input_images import _INPUT_IMAGE_ACCEPT
 from hitch.main.sessions.execution_settings import RequestApproval, approval_override, resolve_approval
 from hitch.main.sessions.settings_cookies import (
@@ -150,7 +151,7 @@ def _session_approval_mode_override(
     session_id: str, metadata: SessionMetadata | None = None
 ) -> str:
     if metadata is None:
-        metadata = SessionMetadata.objects.filter(thread_id=session_id).only("approval_mode").first()
+        metadata = shared.session(session_id)
     return approval_override(metadata)
 
 
@@ -160,7 +161,7 @@ def _effective_approval_mode_for_session(
     metadata: SessionMetadata | None = None,
 ) -> str:
     if metadata is None:
-        metadata = SessionMetadata.objects.filter(thread_id=session_id).only("approval_mode").first()
+        metadata = shared.session(session_id)
     return resolve_approval(metadata, RequestApproval(settings.approval_mode)).mode
 
 
@@ -189,7 +190,7 @@ def _selected_project_for_settings(
 ) -> Project | None:
     if settings.selected_project_id is None:
         return None
-    candidates = projects if projects is not None else list(Project.objects.all())
+    candidates = projects if projects is not None else shared.projects()
     return next(
         (project for project in candidates if project.pk == settings.selected_project_id),
         None,
@@ -354,7 +355,7 @@ def _authenticated_user(request: HttpRequest) -> Any | None:
 def _stored_settings(request: HttpRequest) -> SettingsValues:
     user = _authenticated_user(request)
     if user is not None:
-        return _settings_values_for_user(_settings_for_user(user))
+        return _settings_values_for_user(_settings_for_user(user.pk))
     return SettingsValues(
         **{
             spec.field: spec.from_cookie(_read_cookie(request, spec.cookie))
@@ -363,8 +364,9 @@ def _stored_settings(request: HttpRequest) -> SettingsValues:
     )
 
 
-def _settings_for_user(user: Any) -> UserSettings:
-    settings, _created = UserSettings.objects.get_or_create(user=user)
+@operation("settings/read")
+def _settings_for_user(user_id: int) -> UserSettings:
+    settings, _created = UserSettings.objects.get_or_create(user_id=user_id)
     return settings
 
 
@@ -378,7 +380,12 @@ def _settings_values_for_user(settings: UserSettings) -> SettingsValues:
 
 
 def _save_user_settings(user: Any, values: SettingsValues) -> UserSettings:
-    settings = _settings_for_user(user)
+    return _save_settings(user.pk, values)
+
+
+@operation("settings/save")
+def _save_settings(user_id: int, values: SettingsValues) -> UserSettings:
+    settings = _settings_for_user(user_id)
     updates: list[str] = []
     for spec in _SETTING_SPECS:
         value = spec.to_model(getattr(values, spec.field))

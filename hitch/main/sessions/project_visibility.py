@@ -12,6 +12,7 @@ from django.db.models import Q, QuerySet
 from django.urls import reverse
 
 from hitch.main.models import Project, SessionMetadata
+from hitch.main.runtime.api import operation
 from hitch.main.sessions.settings_cookies import (
     SessionProjectVisibility,
     SettingsValues,
@@ -116,6 +117,11 @@ def _metadata_by_thread_id(threads: list[Any]) -> dict[str, SessionMetadata]:
     ]
     if not thread_ids:
         return {}
+    return _session_projects(thread_ids)
+
+
+@operation("sessions/projects")
+def _session_projects(thread_ids: list[str]) -> dict[str, SessionMetadata]:
     return SessionMetadata.objects.select_related("project").in_bulk(
         thread_ids, field_name="thread_id"
     )

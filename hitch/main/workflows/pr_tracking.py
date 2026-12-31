@@ -16,7 +16,6 @@ from hitch.main.git_support import resolved_path
 from hitch.main.models import (
     CodexInstance,
     Project,
-    SessionMetadata,
     SessionPullRequest,
 )
 from hitch.main.repos import (
@@ -26,6 +25,8 @@ from hitch.main.repos import (
     repo_root,
     same_repo_or_worktree,
 )
+from hitch.main.runtime import shared
+from hitch.main.runtime.api import operation
 from hitch.main.sessions import lifecycle
 from hitch.main.sessions.agent_tasks import (
     BACKGROUND_AGENT_KINDS,
@@ -78,6 +79,7 @@ class OrdinaryPrWatchPreflight:
     requires_checkout_validation: bool
 
 
+@operation("pull-requests/preflight")
 def ordinary_pr_watch_preflight(
     *, thread_id: str, requested_pr: dict[str, Any]
 ) -> OrdinaryPrWatchPreflight:
@@ -97,6 +99,7 @@ def ordinary_pr_watch_preflight(
     )
 
 
+@operation("pull-requests/register")
 def begin_pr_watch_invocation(
     *,
     thread_id: str,
@@ -251,60 +254,12 @@ def record_pr_watch_result(
 ) -> None:
     if registration is None:
         return
-    merged = False
-    with transaction.atomic():
-        record = (
-            SessionPullRequest.objects.select_for_update()
-            .filter(pk=registration.record_id)
-            .first()
-        )
-        if record is None or not _registration_owns_record(record, registration):
-            return
-        current_pr = pr_handoff_for_record(record)
-        observed_pr = _compact_pr_handoff(result.get("pr"))
-        _validate_pr_identity(current_pr, observed_pr)
-        state = {
-            **record.state,
-            pr_watch.PR_WATCH_RESULT_STATE_KEY: result,
-            pr_watch.PR_WATCH_RESULT_TURN_INDEX_STATE_KEY: (
-                registration.owner_message_index
-            ),
-            PR_GATES_STATE_KEY: (
-                result.get("gates") if isinstance(result.get("gates"), list) else []
-            ),
-        }
-        state.pop(WATCH_NOTICE_STATE_KEY, None)
-        if observed_pr:
-            state[PR_HANDOFF_STATE_KEY] = _merge_pr_handoff_dicts(
-                current_pr, observed_pr
-            )
-        if delivered and observed_pr:
-            if WATCH_LIVE_STATE_KEY in state:
-                state[WATCH_LIVE_STATE_KEY] = "live"
-            state[WATCH_DELIVERED_STATE_KEY] = pr_watch.event_fingerprint(result)
-            state[WATCH_FEEDBACK_STATE_KEY] = result.get("feedback_fingerprint", "")
-        if _pr_handoff_is_terminal(state.get(PR_HANDOFF_STATE_KEY, {})):
-            state[WATCH_ACTIVE_STATE_KEY] = False
-            if result.get("status") == "terminal" and WATCH_TERMINAL_INSTANCE_STATE_KEY not in state:
-                state[WATCH_TERMINAL_INSTANCE_STATE_KEY] = (
-                    CodexInstance.objects.filter(thread_id=record.thread_id)
-                    .order_by("-pk").values_list("pk", flat=True).first()
-                    or registration.owner_instance_id
-                )
-            state[WATCH_TERMINAL_PENDING_STATE_KEY] = (
-                result.get("status") == "terminal"
-                and not delivered
-                and pr_watch.event_fingerprint(result) != state.get(WATCH_DELIVERED_STATE_KEY)
-            )
-        record.state = state
-        record.save(update_fields=["state", "updated_at"])
-        merged = result.get("status") == "terminal" and _pr_handoff_is_merged(
-            pr_handoff_for_record(record)
-        )
+    merged = _record_result(registration, result, delivered)
     if merged:
         _maybe_auto_pull_default_repo_after_pr_merge(registration)
 
 
+@operation("pull-requests/acknowledge")
 def acknowledge_pr_watch_result(
     registration: PrWatchRegistration | None, result: dict[str, Any],
 ) -> None:
@@ -342,6 +297,7 @@ def _registration_owns_record(
     )
 
 
+@operation("pull-requests/unwatch")
 def unwatch_pr(*, thread_id: str, instance_id: int, requested_pr: dict[str, Any]) -> dict[str, Any]:
     """Disable the subscription and invalidate any in-flight observation."""
     with transaction.atomic():
@@ -362,6 +318,7 @@ def unwatch_pr(*, thread_id: str, instance_id: int, requested_pr: dict[str, Any]
     return {"status": "unwatched", "pr": pr_handoff_for_record(record), "summary": "PR watching stopped."}
 
 
+@operation("pull-requests/cached")
 def cached_pr_snapshot(*, thread_id: str, requested_pr: dict[str, Any]) -> dict[str, Any]:
     record = SessionPullRequest.objects.filter(thread_id=thread_id).first()
     if record and record.is_current:
@@ -371,15 +328,17 @@ def cached_pr_snapshot(*, thread_id: str, requested_pr: dict[str, Any]) -> dict[
     raise pr_watch.PrWatchError("No cached snapshot for this PR in this session. Use action=get for a fresh read.")
 
 
+@operation("pull-requests/fingerprint")
 def previous_event_fingerprint(registration: PrWatchRegistration | None) -> str:
     if registration is None:
         return ""
-    record = SessionPullRequest.objects.filter(pk=registration.record_id).first()
+    record = _watch_record(registration.record_id)
     if record is None or not _registration_owns_record(record, registration):
         return ""
     return str(record.state.get(WATCH_DELIVERED_STATE_KEY, ""))
 
 
+@operation("pull-requests/cancelled")
 def watch_registration_cancelled(registration: PrWatchRegistration | None) -> bool:
     if registration is None:
         return False
@@ -423,6 +382,7 @@ def record_for_thread(thread_id: str) -> SessionPullRequest | None:
     return record if record_is_current(record) else None
 
 
+@operation("pull-requests/get")
 def stored_record_for_thread(thread_id: str) -> SessionPullRequest | None:
     return SessionPullRequest.objects.filter(thread_id=thread_id).first()
 
@@ -442,6 +402,7 @@ def watch_registered_by_instance(
     )
 
 
+@operation("pull-requests/summaries")
 def records_by_thread_id(thread_ids: list[str]) -> dict[str, SessionPullRequest]:
     return {
         record.thread_id: record
@@ -502,42 +463,9 @@ def supersede_pr_after_turn(instance: CodexInstance) -> None:
         or not isinstance(instance.pk, int)
     ):
         return
-    instance_id = instance.pk
-    with lifecycle.hold(instance.thread_id, allow_nested=True), transaction.atomic():
-        record = (
-            SessionPullRequest.objects.select_for_update()
-            .filter(thread_id=instance.thread_id)
-            .first()
-        )
-        if record is None or record.state.get(WATCH_ACTIVE_STATE_KEY) is True:
-            return
-        owner_id = record.state.get(_WATCH_OWNER_INSTANCE_STATE_KEY)
-        if owner_id == instance_id:
-            return
-        terminal_instance_id = record.state.get(WATCH_TERMINAL_INSTANCE_STATE_KEY)
-        if isinstance(terminal_instance_id, int) and terminal_instance_id >= instance_id:
-            return
-        if (
-            isinstance(owner_id, int)
-            and not isinstance(owner_id, bool)
-            and owner_id > instance_id
-        ):
-            return
-        superseded_by = record.state.get(_SUPERSEDED_BY_INSTANCE_STATE_KEY)
-        if (
-            isinstance(superseded_by, int)
-            and not isinstance(superseded_by, bool)
-            and superseded_by >= instance_id
-        ):
-            return
-        ended_at = getattr(instance, "ended_at", None) or timezone.now()
-        record.state = {
-            **record.state,
-            _SUPERSEDED_BY_INSTANCE_STATE_KEY: instance_id,
-            _SUPERSEDED_AT_STATE_KEY: int(ended_at.timestamp()),
-            WATCH_TERMINAL_PENDING_STATE_KEY: False,
-        }
-        record.save(update_fields=["state", "updated_at"])
+    with lifecycle.hold(instance.thread_id, allow_nested=True) as acquired:
+        if acquired:
+            _supersede(instance.thread_id, instance.pk, getattr(instance, "ended_at", None) or timezone.now())
 
 
 def _pr_handoff_is_merged(handoff: dict[str, Any]) -> bool:
@@ -553,39 +481,20 @@ def _pr_handoff_is_merged(handoff: dict[str, Any]) -> bool:
 def _maybe_auto_pull_default_repo_after_pr_merge(
     registration: PrWatchRegistration,
 ) -> None:
-    record = SessionPullRequest.objects.filter(pk=registration.record_id).first()
+    record = _watch_record(registration.record_id)
     if (
         record is None
         or not _registration_owns_record(record, registration)
         or not _pr_handoff_is_merged(pr_handoff_for_record(record))
     ):
         return
-    metadata = (
-        SessionMetadata.objects.select_related("project")
-        .filter(thread_id=record.thread_id)
-        .first()
-    )
+    metadata = shared.detail(record.thread_id)
     project = metadata.project if metadata is not None else None
     if project is None or not project.auto_pull_enabled:
         return
-    with transaction.atomic():
-        locked = SessionPullRequest.objects.select_for_update().get(
-            pk=registration.record_id
-        )
-        if (
-            not _registration_owns_record(locked, registration)
-            or not _pr_handoff_is_merged(pr_handoff_for_record(locked))
-        ):
-            return
-        if locked.state.get(AUTO_PULL_RESULT_STATE_KEY):
-            return
-        skip_reason = _auto_pull_skip_reason(locked, project)
-        if skip_reason:
-            _record_auto_pull_result_locked(
-                locked, {"status": "skipped", "reason": skip_reason}
-            )
-            return
-        _record_auto_pull_result_locked(locked, {"status": "running"})
+    skip_reason = _auto_pull_skip_reason(record, project)
+    if not _claim_pull(registration, skip_reason):
+        return
     try:
         result = pull_default_branch_from_origin(project.repo_path)
     except AutoPullError as exc:
@@ -636,6 +545,7 @@ def _auto_pull_result_dict(result: AutoPullResult) -> dict[str, object]:
     }
 
 
+@operation("pull-requests/pull-result")
 def _record_auto_pull_result(
     registration: PrWatchRegistration, result: dict[str, object]
 ) -> None:
@@ -659,3 +569,121 @@ def _record_auto_pull_result_locked(
 ) -> None:
     record.state = {**record.state, AUTO_PULL_RESULT_STATE_KEY: result}
     record.save(update_fields=["state", "updated_at"])
+
+
+@operation("pull-requests/observe")
+def _record_result(registration: PrWatchRegistration, result: dict[str, Any], delivered: bool) -> bool:
+    with transaction.atomic():
+        record = (
+            SessionPullRequest.objects.select_for_update()
+            .filter(pk=registration.record_id)
+            .first()
+        )
+        if record is None or not _registration_owns_record(record, registration):
+            return False
+        current_pr = pr_handoff_for_record(record)
+        observed_pr = _compact_pr_handoff(result.get("pr"))
+        _validate_pr_identity(current_pr, observed_pr)
+        state = {
+            **record.state,
+            pr_watch.PR_WATCH_RESULT_STATE_KEY: result,
+            pr_watch.PR_WATCH_RESULT_TURN_INDEX_STATE_KEY: (
+                registration.owner_message_index
+            ),
+            PR_GATES_STATE_KEY: (
+                result.get("gates") if isinstance(result.get("gates"), list) else []
+            ),
+        }
+        state.pop(WATCH_NOTICE_STATE_KEY, None)
+        if observed_pr:
+            state[PR_HANDOFF_STATE_KEY] = _merge_pr_handoff_dicts(
+                current_pr, observed_pr
+            )
+        if delivered and observed_pr:
+            if WATCH_LIVE_STATE_KEY in state:
+                state[WATCH_LIVE_STATE_KEY] = "live"
+            state[WATCH_DELIVERED_STATE_KEY] = pr_watch.event_fingerprint(result)
+            state[WATCH_FEEDBACK_STATE_KEY] = result.get("feedback_fingerprint", "")
+        if _pr_handoff_is_terminal(state.get(PR_HANDOFF_STATE_KEY, {})):
+            state[WATCH_ACTIVE_STATE_KEY] = False
+            if result.get("status") == "terminal" and WATCH_TERMINAL_INSTANCE_STATE_KEY not in state:
+                state[WATCH_TERMINAL_INSTANCE_STATE_KEY] = (
+                    CodexInstance.objects.filter(thread_id=record.thread_id)
+                    .order_by("-pk").values_list("pk", flat=True).first()
+                    or registration.owner_instance_id
+                )
+            state[WATCH_TERMINAL_PENDING_STATE_KEY] = (
+                result.get("status") == "terminal"
+                and not delivered
+                and pr_watch.event_fingerprint(result) != state.get(WATCH_DELIVERED_STATE_KEY)
+            )
+        record.state = state
+        record.save(update_fields=["state", "updated_at"])
+        return result.get("status") == "terminal" and _pr_handoff_is_merged(
+            pr_handoff_for_record(record)
+        )
+
+
+@operation("pull-requests/supersede")
+def _supersede(thread_id: str, instance_id: int, ended_at: datetime) -> None:
+    with transaction.atomic():
+        record = (
+            SessionPullRequest.objects.select_for_update()
+            .filter(thread_id=thread_id)
+            .first()
+        )
+        if record is None or record.state.get(WATCH_ACTIVE_STATE_KEY) is True:
+            return
+        owner_id = record.state.get(_WATCH_OWNER_INSTANCE_STATE_KEY)
+        if owner_id == instance_id:
+            return
+        terminal_instance_id = record.state.get(WATCH_TERMINAL_INSTANCE_STATE_KEY)
+        if isinstance(terminal_instance_id, int) and terminal_instance_id >= instance_id:
+            return
+        if (
+            isinstance(owner_id, int)
+            and not isinstance(owner_id, bool)
+            and owner_id > instance_id
+        ):
+            return
+        superseded_by = record.state.get(_SUPERSEDED_BY_INSTANCE_STATE_KEY)
+        if (
+            isinstance(superseded_by, int)
+            and not isinstance(superseded_by, bool)
+            and superseded_by >= instance_id
+        ):
+            return
+        record.state = {
+            **record.state,
+            _SUPERSEDED_BY_INSTANCE_STATE_KEY: instance_id,
+            _SUPERSEDED_AT_STATE_KEY: int(ended_at.timestamp()),
+            WATCH_TERMINAL_PENDING_STATE_KEY: False,
+        }
+        record.save(update_fields=["state", "updated_at"])
+
+
+@operation("pull-requests/registration")
+def _watch_record(record_id: int) -> SessionPullRequest | None:
+    return SessionPullRequest.objects.filter(pk=record_id).first()
+
+
+@operation("pull-requests/claim-pull")
+def _claim_pull(registration: PrWatchRegistration, skip_reason: str) -> bool:
+    with transaction.atomic():
+        locked = SessionPullRequest.objects.select_for_update().get(
+            pk=registration.record_id
+        )
+        if (
+            not _registration_owns_record(locked, registration)
+            or not _pr_handoff_is_merged(pr_handoff_for_record(locked))
+        ):
+            return False
+        if locked.state.get(AUTO_PULL_RESULT_STATE_KEY):
+            return False
+        if skip_reason:
+            _record_auto_pull_result_locked(
+                locked, {"status": "skipped", "reason": skip_reason}
+            )
+            return False
+        _record_auto_pull_result_locked(locked, {"status": "running"})
+        return True

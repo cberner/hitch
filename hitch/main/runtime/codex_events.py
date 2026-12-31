@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any, TypeVar
 
 from hitch.main.models import CodexInstance
+from hitch.main.runtime.api import operation
 from hitch.main.runtime.sdk_values import is_nonbool_int
 from hitch.main.sessions.agent_tasks import async_watch_tool
 
@@ -38,13 +39,9 @@ def append_event(path: str | Path, method: str, payload: dict[str, Any]) -> None
 
 def recent_oom_retries(instance: CodexInstance, *, messages: int) -> int:
     """Count retries across workers in the most recent conversation messages."""
-    paths = (
-        CodexInstance.objects.filter(thread_id=instance.thread_id, pk__lte=instance.pk)
-        .order_by("-pk")
-        .values_list("events_path", flat=True)
-    )
+    paths = _event_paths(instance.thread_id, instance.pk)
     retries = 0
-    for path in paths.iterator():
+    for path in paths:
         recent = deque(_parsed_events_from_paths(
             [path], thread_id=instance.thread_id, parser=_message_is_oom_retry,
         ), maxlen=messages)
@@ -148,6 +145,7 @@ def cache_pane_event(instance: CodexInstance, event: dict[str, Any]) -> None:
         instance.pane_events[key] = event
 
 
+@operation("sessions/cached-pane")
 def cached_pane(thread_id: str) -> tuple[_GoalEvent | None, TaskPlanSnapshot | None]:
     workers = CodexInstance.objects.filter(thread_id=thread_id).order_by("-pk")
     goal = workers.filter(pane_events__has_key="goal").values_list("pane_events__goal", flat=True).first()
@@ -157,12 +155,7 @@ def cached_pane(thread_id: str) -> tuple[_GoalEvent | None, TaskPlanSnapshot | N
 
 
 def latest_goal_for_thread(thread_id: str) -> _GoalEvent | None:
-    paths = (
-        CodexInstance.objects.filter(thread_id=thread_id)
-        .order_by("pk")
-        .values_list("events_path", flat=True)
-    )
-    return _latest_goal_event_from_event_paths(paths, thread_id=thread_id)
+    return _latest_goal_event_from_event_paths(_event_paths(thread_id), thread_id=thread_id)
 
 
 def latest_goal_from_event_paths(paths: Iterable[str | Path], *, thread_id: str) -> str | None:
@@ -192,11 +185,7 @@ def latest_task_plan_for_instance(instance: CodexInstance | None) -> TaskPlanSna
 
 
 def latest_task_plan_for_thread(thread_id: str) -> TaskPlanSnapshot | None:
-    latest = (
-        CodexInstance.objects.filter(thread_id=thread_id)
-        .order_by("-started_at", "-pk")
-        .first()
-    )
+    latest = _latest_plan_worker(thread_id)
     return latest_task_plan_for_instance(latest)
 
 
@@ -354,3 +343,16 @@ def _payload_thread_id(payload: dict[str, Any]) -> str | None:
         return thread_id
     thread_id = payload.get("thread_id")
     return thread_id if isinstance(thread_id, str) else None
+
+
+@operation("workers/events")
+def _event_paths(thread_id: str, through: int | None = None) -> list[str]:
+    rows = CodexInstance.objects.filter(thread_id=thread_id)
+    if through is not None:
+        rows = rows.filter(pk__lte=through)
+    return list(rows.order_by("pk" if through is None else "-pk").values_list("events_path", flat=True))
+
+
+@operation("workers/last-plan")
+def _latest_plan_worker(thread_id: str) -> CodexInstance | None:
+    return CodexInstance.objects.filter(thread_id=thread_id).order_by("-started_at", "-pk").first()

@@ -50,8 +50,10 @@ from hitch.main.runtime import (
     codex_pool,
     reconciliation,
     rollout,
+    shared,
     streaming,
 )
+from hitch.main.runtime.api import after_commit, operation
 from hitch.main.runtime.input_images import (
     _INPUT_IMAGE_ACCEPT,
     _INPUT_IMAGE_FIELD,
@@ -275,7 +277,7 @@ def _settings_context(
     *,
     preserve_current_choices: bool = False,
 ) -> dict[str, Any]:
-    projects = list(Project.objects.all())
+    projects = shared.projects()
     current_project = _selected_project_for_settings(current_settings, projects)
     return {
         **_model_effort_context(current_settings, models_data, preserve_current_choices=preserve_current_choices),
@@ -671,7 +673,7 @@ def _render_session_detail(
     if not history_paginated and full_history_requested:
         _mark_active_history_user_entries(entries, active_instance)
     name_value = getattr(thread, "name", None) or ""
-    projects = list(Project.objects.all())
+    projects = shared.projects()
     metadata_by_thread = _metadata_by_thread_id([thread])
     if metadata is not None:
         metadata_by_thread[session_id] = metadata
@@ -719,9 +721,9 @@ def _render_session_detail(
     # turn fits in the preview. Pin the shared completion across reconnects.
     transcript_after = 0
     if history_page is not None and active_instance is not None and active_stream_owns_turn:
-        shared = streaming.preview_boundary(active_instance, entries)
-        if shared is not None:
-            last_entry, transcript_after = shared
+        boundary = streaming.preview_boundary(active_instance, entries)
+        if boundary is not None:
+            last_entry, transcript_after = boundary
             entries = entries[:last_entry + 1]
     show_active_worker_transcript = bool(
         _show_active_worker_transcript(active_instance)
@@ -1219,6 +1221,7 @@ def _cache_intermediate_detail(
         while len(_INTERMEDIATE_DETAIL_CACHE) > _INTERMEDIATE_DETAIL_CACHE_MAX_SIZE:
             _INTERMEDIATE_DETAIL_CACHE.popitem(last=False)
 
+@operation("usage/sessions")
 def _metadata_rows_for_usage() -> list[SessionMetadata]:
     return list(
         SessionMetadata.all_hosts.exclude(codex_updated_at__isnull=True).only(
@@ -1269,7 +1272,7 @@ def _schedule_session_index_refresh(
 ) -> None:
     if not include_active and not include_archived:
         return
-    transaction.on_commit(
+    after_commit(
         lambda: _start_usage_session_index_refresh_thread(
             enable_memories=enable_memories,
             include_active=include_active,
@@ -1332,7 +1335,7 @@ def _refresh_usage_session_index_best_effort(
             # an explicit full scan: it can hold Codex's SQLite writer lock.
             result = session_index.refresh_from_codex(
                 codex,
-                projects=list(Project.objects.all()),
+                projects=shared.projects(),
                 include_active=refresh_active,
                 include_archived=refresh_archived,
                 use_state_db_only=True,
@@ -1646,7 +1649,7 @@ def _posted_project(raw: str | None) -> tuple[Project | None, str | None]:
         return None, "invalid project"
     if project_id < 1 or project_id > _MAX_BIGAUTOFIELD:
         return None, "invalid project"
-    project = Project.objects.filter(pk=project_id).first()
+    project = shared.project(project_id)
     if project is None:
         return None, "invalid project"
     return project, None

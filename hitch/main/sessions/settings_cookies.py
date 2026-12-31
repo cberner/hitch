@@ -7,7 +7,8 @@ from typing import Any, NamedTuple
 from django.core import signing
 from django.http import HttpRequest, HttpResponse
 
-from hitch.main.models import ApprovalRequest, Project
+from hitch.main.models import ApprovalRequest
+from hitch.main.runtime import shared
 from hitch.main.sessions.hitch_instructions import DEFAULT_HITCH_EXTRA_INSTRUCTIONS
 
 # Upper bound for ``CodexInstance.pk`` validation. The project sets
@@ -238,7 +239,7 @@ def _valid_selected_project_id(raw: str | None) -> int | None:
         return None
     if project_id < 1 or project_id > _MAX_BIGAUTOFIELD:
         return None
-    return project_id if Project.objects.filter(pk=project_id).exists() else None
+    return project_id if shared.project(project_id) is not None else None
 
 
 def _read_cookie(request: HttpRequest, name: str) -> str:

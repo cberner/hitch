@@ -27,7 +27,7 @@ def _request(info: dict[str, Any], body: bytes) -> WSGIRequest:
     environ: dict[str, Any] = {
         "REQUEST_METHOD": info["method"], "QUERY_STRING": query, "wsgi.url_scheme": info["scheme"],
         "wsgi.input": io.BytesIO(body), "PATH_INFO": unquote_to_bytes(path).decode("latin1"),
-        "CONTENT_LENGTH": str(len(body)), "hitch.offline": info["offline"],
+        "CONTENT_LENGTH": str(len(body)), "hitch.offline": info["offline"], "hitch.user": info.get("user"),
     }
     setup_testing_defaults(environ)
     for name, value in info["headers"].items():

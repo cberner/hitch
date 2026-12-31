@@ -8,10 +8,10 @@ worker logs, Git clones and worktrees on the machine that runs them.
 ## Prepare the installation
 
 Use this configuration for **mutually trusted machines under one operator**.
-Each daemon handles browser requests, receives cookies and has application-wide
-read/write access to Hitch data. Treat a daemon token like server credentials.
+Each daemon handles browser requests, receives preference and CSRF cookies
+and can read and change shared Hitch data. Treat a daemon token like server credentials.
 Use a private network or access proxy for the browser UI. Allow authenticated
-daemon POSTs at `/_hitch/daemon/` through the proxy, preserve the public Host,
+daemon POSTs at `/_hitch/v1/` through the proxy, preserve the public Host,
 allow image uploads plus framing overhead and disable buffering for event
 streams. Use HTTPS. Plain HTTP is supported only on loopback.
 
@@ -25,8 +25,12 @@ service configuration. Generate a different random token for each daemon with
 
 ## Start the central server
 
-Stop the old service and workers and back up SQLite before upgrading. Existing
-sessions and repository paths take the server's ID at migration time. Keep the
+Stop all daemons, the server and detached workers and back up SQLite before
+upgrading. Update the proxy and all installations together. The v1 API
+replaces the old SQL endpoint and does not support mixed versions. Start
+the central server before restarting remote daemons.
+
+Existing sessions and repository paths take the server's ID at migration time. Keep the
 default `local` if already migrated. Host IDs are stable, case sensitive and
 unique. Run migrations **only on the server**. For example, with a token
 already stored in `LAB_TOKEN` and production settings exported, run
@@ -39,8 +43,8 @@ just server
 ```
 
 The server binds to `127.0.0.1:8000` by default. Set `HITCH_BIND` to change
-it. Use one threaded Gunicorn worker as in the recipe. Routing and transaction
-leases live in that process. To add machines, extend the JSON map and restart
+it. Use one threaded Gunicorn worker as in the recipe. The routing queue
+lives in that process. To add machines, extend the JSON map and restart
 the server. Leave all host variables unset for a single-machine deployment.
 Detached workers on the central machine use the same `HITCH_BIND` address
 for authenticated session reads on remote hosts. If you launch Gunicorn
@@ -98,6 +102,10 @@ their project. Use `read` or `get_worktree` with a session ID to inspect a
 conversation or Git changes. Only the owning host opens files. The [tool
 specification](specs/session-tools.md) describes pagination and visibility.
 
+Workers can use `hitch.status` to replace or clear their session's handoff
+notes. The server stores them for the owning host. Swarm and the session
+pane show the same notes, along with any automatic PR readiness indicator.
+
 ## Failure behavior and limits
 
 Each daemon keeps an outbound HTTP long poll open for browser work. The
@@ -115,13 +123,23 @@ claimed browser request. If a connection fails during submission, check the
 session list before resubmitting. Swarm conversations and queued DMs remain
 in SQLite. Delivery resumes on the recipient host when it reconnects.
 
-The internal state endpoint accepts parameterized Django ORM statements over
-HTTP from authenticated daemons and their detached workers. The server uses
-SQLite's authorizer to restrict table access and functions and deny schema
-changes. A host-bound transaction ID keeps nested savepoints and writes on one
-server connection. Abandoned transactions roll back after 30 idle seconds.
-The server is required for operation. Plan for network round trips per query
-and SQLite's single writer. Prefer low-latency links.
+## Shared state API
+
+Daemons and detached workers send authenticated JSON POSTs to named
+operations. For example, `POST /_hitch/v1/workers/claim/` takes
+`{"instance_id":42,"pid":1234}`. It returns `{"result":1}` when the
+worker is active on the calling host or `{"result":0}` if no row matched.
+The server checks the bearer token against `X-Hitch-Host`, validates the
+arguments and applies host ownership rules. Browser login sessions stay
+on the central server. The owner receives the authenticated user ID and
+username with the forwarded request.
+
+The server owns queries and transaction boundaries. A client cannot submit
+SQL or hold a transaction open across requests. A lost response can still
+mean a write committed. Hitch does not automatically retry it. Only the
+poll and reply routes use binary framing to carry browser uploads, files
+and stream chunks. Plan for network round trips per operation and SQLite's
+single writer. Prefer low-latency links.
 
 Run `just test-hosts` for the isolated two-installation check. It uses a
 temporary SQLite database and two Codex homes inside a network-isolated

@@ -13,7 +13,7 @@ from pathlib import Path
 
 import django
 from django.core.management import call_command
-from django.test import override_settings
+from django.test import Client, override_settings
 from django.test.client import BOUNDARY, MULTIPART_CONTENT, encode_multipart
 from django.utils import timezone
 
@@ -44,6 +44,8 @@ def main():
     os.environ.update(central)
     django.setup()
     call_command("migrate", interactive=False, verbosity=0)
+
+    from django.contrib.auth import get_user_model
 
     from hitch.main import swarm
     from hitch.main.models import CodexInstance, Project, ProjectCheckout, SessionMetadata, SwarmMessage
@@ -184,6 +186,24 @@ assert "commit on {target}" in tree["commits"] and "dirty on {target}" in tree["
 """)
         print("Cross-host session discovery, conversations and worktrees passed in both directions", flush=True)
         assert b"retry:" in get(f"/sessions/{recipient}/stream/")
+        run_on(remote, """
+from hitch.main.runtime.codex_tools import ToolContext, handle_dynamic_tool_call
+status = {"tool": "status", "arguments": {"bullets": ["  Remote handoff  "]}}
+assert handle_dynamic_tool_call(status, ToolContext("", "test-b"))["success"]
+assert not handle_dynamic_tool_call(status, ToolContext("", "test-a"))["success"]
+""")
+        assert b"Remote handoff" in get("/swarm/")
+        frames = get("/sessions/test-b/stream/").splitlines()
+        heartbeat = next(json.loads(line[6:]) for line in frames if line.startswith(b"data: "))
+        assert heartbeat["statusBullets"] == ["Remote handoff"], heartbeat
+        print("Remote status tool, ownership, Swarm and idle heartbeat passed", flush=True)
+        login = Client()
+        login.force_login(get_user_model().objects.create_user("host_viewer"))
+        signed = urllib.request.Request(ORIGIN + "/sessions/new/?host=b", headers={
+            "Cookie": f"sessionid={login.cookies['sessionid'].value}",
+        })
+        with urllib.request.urlopen(signed, timeout=20) as page:
+            assert b"host_viewer" in page.read()
         form = get("/sessions/new/?host=b")
         assert b'value="b" selected>b<' in form
         csrf = re.search(b'name="csrfmiddlewaretoken" value="([^"]+)"', form).group(1).decode()

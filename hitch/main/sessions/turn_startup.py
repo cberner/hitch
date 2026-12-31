@@ -4,8 +4,8 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from typing import Required, TypedDict, Unpack
 
-from hitch.main.models import CodexInstance, SessionMetadata
-from hitch.main.runtime import codex_pool
+from hitch.main.models import CodexInstance
+from hitch.main.runtime import codex_pool, shared
 from hitch.main.sessions import lifecycle
 from hitch.main.sessions.execution_settings import PreviousTurnApproval, RequestApproval, resolve_approval
 
@@ -43,9 +43,7 @@ class TurnStartup:
         if not self._available:
             raise RuntimeError("turn startup claim is no longer available")
         self._available = False
-        metadata = SessionMetadata.objects.filter(thread_id=self._thread_id).only(
-            "approval_mode", "approval_snapshot_mode", "approval_snapshot_instance_id",
-        ).first()
+        metadata = shared.session(self._thread_id)
         return codex_pool._spawn_turn(
             thread_id=self._thread_id, approval_mode=resolve_approval(metadata, approval).mode, **kwargs,
         )

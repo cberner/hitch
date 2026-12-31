@@ -4,11 +4,51 @@ from django.conf import settings
 from django.contrib import admin
 from django.urls import path
 
+from hitch.main import (  # noqa: F401
+    swarm,
+)
+
+# Register API operations independently of which schedulers run on this server.
+from hitch.main.management.commands import (  # noqa: F401
+    codex_worker,
+)
+from hitch.main.runtime import (  # noqa: F401
+    codex_events,
+    codex_pool,
+    disk_cleanup,
+    host_refresh,
+    quota_watch,
+    rate_limit,
+    reconciliation,
+    retention,
+    session_tool,
+    shared,
+    streaming,
+    swarm_delivery,
+    systemd_isolation,
+)
 from hitch.main.runtime.routing import daemon_api
-from hitch.main.sessions import session_approval
-from hitch.main.views import (
+from hitch.main.sessions import (  # noqa: F401
+    agent_status,
+    checkout_protection,
+    execution_settings,
+    lifecycle,
+    model_settings,
+    project_visibility,
+    prompt_history,
+    session_approval,
+    session_entry_display,
+    session_index,
+    session_pr_plan,
+    session_resume,
+    session_settings,
+    session_stage_refresh,
+    token_usage,
+)
+from hitch.main.views import (  # noqa: F401
     account,
     assets,
+    common,
     messages,
     new_session,
     session_actions,
@@ -16,9 +56,14 @@ from hitch.main.views import (
     session_list,
 )
 from hitch.main.views import settings as settings_views
+from hitch.main.workflows import (  # noqa: F401
+    pr_stage,
+    pr_tracking,
+    pr_watch_service,
+)
 
 urlpatterns = [
-    path("_hitch/daemon/<slug:operation>/", daemon_api),
+    path("_hitch/v1/<path:operation>/", daemon_api),
     path("assets/<str:asset>", assets.session_asset, name="session_asset"),
     path("", session_list.index, name="index"),
     path("register/", account.register, name="register"),

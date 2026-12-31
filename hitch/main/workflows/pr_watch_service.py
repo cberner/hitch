@@ -6,6 +6,7 @@ import hashlib
 import logging
 import threading
 import uuid
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -13,7 +14,8 @@ from django.conf import settings
 from django.utils import timezone
 
 from hitch.main.models import CodexInstance, RefreshThrottle, SessionMetadata, SessionPullRequest
-from hitch.main.runtime import codex_pool, rate_limit, server_lifecycle
+from hitch.main.runtime import codex_pool, rate_limit, server_lifecycle, shared
+from hitch.main.runtime.api import operation
 from hitch.main.sessions import agent_tasks, turn_startup
 from hitch.main.sessions.execution_settings import PreviousTurnApproval
 from hitch.main.sessions.session_settings import _is_allowed_session_cwd
@@ -40,7 +42,7 @@ def _scheduler_loop() -> None:
 
 def poll_registered_prs() -> None:
     groups: dict[str, list[SessionPullRequest]] = {}
-    for record in SessionPullRequest.objects.filter(state__watch_active=True):
+    for record in _watches():
         if not _can_notify_running(record) and _thread_is_busy(record.thread_id):
             continue
         url = pr_tracking.pr_handoff_for_record(record)["url"].lower()
@@ -54,10 +56,10 @@ def poll_registered_prs() -> None:
                 cwd = next((row.cwd for row in records if row.cwd and Path(row.cwd).is_dir()), ".")
                 observation = pr_watch.read_once(cwd=cwd, url=url)
                 if settings.HITCH_HOSTS:
-                    RefreshThrottle.objects.filter(key=key, attempted_at=attempted).update(pr_observation=observation)
+                    _publish_observation(key, attempted, observation)
             elif settings.HITCH_HOSTS:
                 # One GitHub read per URL, but each daemon delivers its own registrations.
-                cached = RefreshThrottle.objects.filter(key=key).first()
+                cached = _cached_observation(key)
                 if not cached or not cached.pr_observation:
                     continue
                 observation = cached.pr_observation
@@ -72,13 +74,14 @@ def poll_registered_prs() -> None:
                 _record_observation(record, observation)
             except Exception:
                 logger.exception("PR watch delivery failed for %s; will retry", record.thread_id)
-    for record in SessionPullRequest.objects.filter(state__watch_terminal_pending=True):
+    for record in _watches(terminal=True):
         try:
             _deliver_terminal(record)
         except Exception:
             logger.exception("PR terminal delivery failed for %s; will retry", record.thread_id)
 
 
+@operation("pull-requests/busy")
 def _thread_is_busy(thread_id: str) -> bool:
     return CodexInstance.objects.filter(thread_id=thread_id, status__in=CodexInstance.ACTIVE_STATUSES).exists()
 
@@ -95,19 +98,19 @@ def _prepare_delivery(
     record: SessionPullRequest, registration: pr_tracking.PrWatchRegistration, required_flag: str,
 ) -> bool:
     """Reconcile any queued notice before replacing the snapshot it refers to."""
-    record.refresh_from_db()
+    _refresh(record)
     if not pr_tracking._registration_owns_record(record, registration) or not record.state.get(required_flag):
         return False
     pending = record.state.get(pr_tracking.WATCH_NOTICE_STATE_KEY)
     if not pending:
         return True
-    worker = CodexInstance.objects.filter(pk=pending["worker"], thread_id=record.thread_id).first()
+    worker = shared.find(pending["worker"], record.thread_id)
     delivered = codex_pool.swarm_steer_status(worker, pending["id"]) if worker else False
     if delivered is None:
         return False
     if delivered:
         pr_tracking.acknowledge_pr_watch_result(registration, record.state[pr_watch.PR_WATCH_RESULT_STATE_KEY])
-        record.refresh_from_db()
+        _refresh(record)
         return pr_tracking._registration_owns_record(record, registration) and bool(record.state.get(required_flag))
     return True
 
@@ -133,12 +136,11 @@ def _notify(
         return
     # Bind the queued control to the exact snapshot. Replacement and unwatch
     # invalidate it before the worker can consume it.
-    record.refresh_from_db()
+    _refresh(record)
     if not pr_tracking._registration_owns_record(record, registration):
         return
     notice_id = f"pr-{uuid.uuid4().hex}"
-    state = {**record.state, pr_tracking.WATCH_NOTICE_STATE_KEY: {"worker": target.pk, "id": notice_id}}
-    if SessionPullRequest.objects.filter(pk=record.pk, state=record.state).update(state=state):
+    if _queue_notice(record.pk, record.state, target.pk, notice_id):
         codex_pool.steer_instance(
             target.pk, expected_thread_id=record.thread_id, prompt=task.prompt, swarm_id=notice_id,
         )
@@ -184,10 +186,10 @@ def _deliver_terminal(record: SessionPullRequest) -> None:
             return
         if not _prepare_delivery(record, registration, pr_tracking.WATCH_TERMINAL_PENDING_STATE_KEY):
             return
-        newer = CodexInstance.objects.filter(
-            thread_id=record.thread_id,
-            pk__gt=record.state.get(pr_tracking.WATCH_TERMINAL_INSTANCE_STATE_KEY, registration.owner_instance_id),
-        ).exclude(agent_kind__in=agent_tasks.BACKGROUND_AGENT_KINDS).order_by("-pk").first()
+        newer = _newer_turn(
+            record.thread_id,
+            record.state.get(pr_tracking.WATCH_TERMINAL_INSTANCE_STATE_KEY, registration.owner_instance_id),
+        )
         if newer is not None:
             pr_tracking.supersede_pr_after_turn(newer)
             return
@@ -205,11 +207,7 @@ def _deliver_terminal(record: SessionPullRequest) -> None:
 def _resume_watch(
     record: SessionPullRequest, task: agent_tasks.AgentTask, startup: turn_startup.TurnStartup,
 ) -> bool:
-    if SessionMetadata.objects.filter(thread_id=record.thread_id, codex_archived=True).exists():
-        return False
-    previous = CodexInstance.objects.filter(
-        thread_id=record.thread_id,
-    ).order_by("-pk").first()
+    previous = _previous_turn(record.thread_id)
     if previous is None:
         return False
     if not _is_allowed_session_cwd(record.cwd):
@@ -235,3 +233,47 @@ def _resume_watch(
         **kwargs,
     )
     return True
+
+
+@operation("pull-requests/watches")
+def _watches(terminal: bool = False) -> list[SessionPullRequest]:
+    if terminal:
+        return list(SessionPullRequest.objects.filter(state__watch_terminal_pending=True))
+    return list(SessionPullRequest.objects.filter(state__watch_active=True))
+
+
+@operation("pull-requests/publish")
+def _publish_observation(key: str, attempted: datetime, observation: dict[str, Any]) -> None:
+    RefreshThrottle.objects.filter(key=key, attempted_at=attempted).update(pr_observation=observation)
+
+
+@operation("pull-requests/observation")
+def _cached_observation(key: str) -> RefreshThrottle | None:
+    return RefreshThrottle.objects.filter(key=key).first()
+
+
+def _refresh(record: SessionPullRequest) -> None:
+    latest = pr_tracking._watch_record(record.pk)
+    if latest is None:
+        raise SessionPullRequest.DoesNotExist
+    record.state, record.cwd, record.updated_at = latest.state, latest.cwd, latest.updated_at
+
+
+@operation("pull-requests/queue-notice")
+def _queue_notice(pk: int, previous: dict[str, Any], worker: int, notice_id: str) -> int:
+    state = {**previous, pr_tracking.WATCH_NOTICE_STATE_KEY: {"worker": worker, "id": notice_id}}
+    return SessionPullRequest.objects.filter(pk=pk, state=previous).update(state=state)
+
+
+@operation("pull-requests/newer-turn")
+def _newer_turn(thread_id: str, after: int) -> CodexInstance | None:
+    return CodexInstance.objects.filter(thread_id=thread_id, pk__gt=after).exclude(
+        agent_kind__in=agent_tasks.BACKGROUND_AGENT_KINDS,
+    ).order_by("-pk").first()
+
+
+@operation("pull-requests/previous-turn")
+def _previous_turn(thread_id: str) -> CodexInstance | None:
+    if SessionMetadata.objects.filter(thread_id=thread_id, codex_archived=True).exists():
+        return None
+    return CodexInstance.objects.filter(thread_id=thread_id).order_by("-pk").first()

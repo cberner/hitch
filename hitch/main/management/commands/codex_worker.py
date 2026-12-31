@@ -82,8 +82,16 @@ from openai_codex.models import JsonObject, Notification
 from pydantic import BaseModel
 
 from hitch.main import swarm
-from hitch.main.models import ApprovalRequest, CodexInstance, SessionMetadata, SessionPullRequest, UserInputRequest
-from hitch.main.runtime import disk_cleanup
+from hitch.main.models import (
+    ApprovalRequest,
+    CodexInstance,
+    SessionMetadata,
+    SessionPullRequest,
+    UserInputRequest,
+    current_host,
+)
+from hitch.main.runtime import disk_cleanup, shared
+from hitch.main.runtime.api import operation
 from hitch.main.runtime.app_server_pool import open_codex_resumed
 from hitch.main.runtime.codex_events import (
     GOAL_METHODS,
@@ -273,7 +281,7 @@ class Command(BaseCommand):
         enable_memories: bool = options.get("enable_memories", False)
         collaboration_mode: str | None = options.get("collaboration_mode")
         plan_mode: bool = options.get("plan_mode", False)
-        instance = CodexInstance.objects.get(pk=instance_id)
+        instance = shared.worker(instance_id)
         # Lease an exclusive Codex sqlite_home so this worker does not share a
         # SQLite writer lock with the web pool or any sibling worker (the lease
         # is released, and the OS drops the flock, when this process exits).
@@ -303,10 +311,7 @@ class Command(BaseCommand):
         # Conditional on the row still being active: an unconditional save
         # here would resurrect a row that reconcile_dead already marked FAILED
         # after a slow systemd start past the pid-assignment grace.
-        claimed = CodexInstance.objects.filter(
-            pk=instance.pk,
-            status__in=CodexInstance.ACTIVE_STATUSES,
-        ).update(pid=os.getpid(), status=CodexInstance.STATUS_RUNNING)
+        claimed = shared.claim(instance.pk, os.getpid())
         if not claimed:
             _worker_log(
                 instance_id,
@@ -413,18 +418,12 @@ def _commit_terminal_status(instance: CodexInstance) -> None:
     If the guarded update matches no row, the parent already wrote a terminal
     state; adopt it rather than overwriting it.
     """
-    updated = CodexInstance.objects.filter(
-        pk=instance.pk,
-        status__in=CodexInstance.ACTIVE_STATUSES,
-    ).update(
-        status=instance.status,
-        ended_at=instance.ended_at,
-        error=instance.error,
-        codex_error_info=instance.codex_error_info,
+    updated = shared.finish(
+        instance.pk, instance.status, instance.ended_at, instance.error, instance.codex_error_info,
         pane_events=instance.pane_events,
     )
     if updated == 0:
-        instance.refresh_from_db()
+        shared.refresh(instance)
 
 
 def _serialized_codex_error_info(error: TurnError | None) -> Any:
@@ -624,7 +623,7 @@ def _run_turn(
                     model, reasoning_effort = override
                     effort = ReasoningEffort(reasoning_effort) if reasoning_effort else None
                     instance.model, instance.reasoning_effort = override
-                    instance.save(update_fields=["model", "reasoning_effort"])
+                    shared.set_model(instance.pk, instance.model, instance.reasoning_effort)
                 final_turn = None
                 client_message_id = initial_message_id(instance.pk, instance.agent_kind)
                 if attempt:
@@ -1053,21 +1052,7 @@ def _notice_pending(instance: CodexInstance, steer_id: str) -> bool:
     from django.db import connection
 
     try:
-        if steer_id.startswith("pr-"):
-            return SessionPullRequest.objects.filter(
-                thread_id=instance.thread_id,
-                state__watch_notice__id=steer_id, state__watch_notice__worker=instance.pk,
-            ).exists()
-        if steer_id.startswith("quota-"):
-            return SessionMetadata.objects.filter(
-                thread_id=instance.thread_id, codex_archived=False,
-                quota_watch__pending__id=steer_id, quota_watch__pending__worker=instance.pk,
-            ).exists()
-        _, subscription_id, through = steer_id.split("-")
-        return swarm.pending_board_notices().filter(
-            pk=int(subscription_id), recipient__thread_id=instance.thread_id, steer_instance=instance,
-            steer_through_id=int(through), after_id__lt=int(through),
-        ).exists()
+        return _check_notice(instance.pk, instance.thread_id, steer_id)
     except Exception as exc:
         _worker_log(instance.pk, f"Cannot verify notice {steer_id}: {exc}")
         return False
@@ -1089,9 +1074,7 @@ def _apply_turn_model_settings(
         })
         if not isinstance(response, dict) or response.get("status") != "applied":
             return False
-        CodexInstance.objects.filter(pk=instance.pk).update(
-            model=model, reasoning_effort=effort,
-        )
+        shared.set_model(instance.pk, model, effort)
         instance.model, instance.reasoning_effort = model, effort
     except Exception as exc:
         _worker_log(instance.pk, f"live model settings unavailable: {exc}")
@@ -1956,10 +1939,7 @@ def _make_approval_handler(
 
             if request_id is None:
                 try:
-                    request_id = ApprovalRequest.objects.create(
-                        instance_id=instance.pk, method=method, params=params or {},
-                        decision=decision, decided_at=timezone.now(),
-                    ).pk
+                    request_id = _log_decision(instance.pk, method, params or {}, decision)
                 finally:
                     connection.close()
                 recorded: str | dict[str, Any] = decision
@@ -2030,6 +2010,7 @@ def _approval_decision_for_mode(approval_mode: str | None) -> str | None:
     return None
 
 
+@operation("approvals/settle")
 def _record_live_approval_decision(
     request_id: int, decision: str
 ) -> str | dict[str, Any]:
@@ -2037,7 +2018,7 @@ def _record_live_approval_decision(
     from django.utils import timezone as tz
 
     try:
-        updated = ApprovalRequest.objects.filter(pk=request_id, decision="").update(
+        updated = ApprovalRequest.objects.filter(pk=request_id, instance__host_id=current_host(), decision="").update(
             decision=decision,
             decided_at=tz.now(),
         )
@@ -2045,7 +2026,7 @@ def _record_live_approval_decision(
             return decision
         stored_decision, payload = ApprovalRequest.objects.values_list(
             "decision", "decision_payload"
-        ).get(pk=request_id)
+        ).get(pk=request_id, instance__host_id=current_host())
         return _stored_approval_decision(stored_decision, payload)
     except ApprovalRequest.DoesNotExist:
         return decision
@@ -2064,11 +2045,7 @@ def _current_approval_mode(
     from django.db import connection
 
     try:
-        value = (
-            CodexInstance.objects.values_list("approval_mode", flat=True)
-            .filter(pk=instance.pk)
-            .first()
-        )
+        value = _approval_mode(instance.pk)
         return value or fallback
     finally:
         connection.close()
@@ -2118,6 +2095,7 @@ def _handle_user_input_request(
     return _wire_user_input_response(response)
 
 
+@operation("approvals/request")
 def _create_pending_approval(
     *, instance_id: int, method: str, params: dict[str, Any]
 ) -> int:
@@ -2131,6 +2109,7 @@ def _create_pending_approval(
     from django.db import connection
 
     try:
+        shared.worker(instance_id)
         approval = ApprovalRequest.objects.create(
             instance_id=instance_id, method=method, params=params
         )
@@ -2139,12 +2118,14 @@ def _create_pending_approval(
         connection.close()
 
 
+@operation("questions/request")
 def _create_pending_user_input(
     *, instance_id: int, method: str, params: dict[str, Any]
 ) -> int:
     from django.db import connection
 
     try:
+        shared.worker(instance_id)
         input_request = UserInputRequest.objects.create(
             instance_id=instance_id,
             method=method,
@@ -2169,12 +2150,13 @@ def _wait_for_user_input_response(
     return _record_default_user_input_response(request_id, {"answers": {}})
 
 
+@operation("questions/read")
 def _user_input_response_value(request_id: int) -> Any:
     from django.db import connection
 
     try:
         return UserInputRequest.objects.values_list("response", flat=True).get(
-            pk=request_id
+            pk=request_id, instance__host_id=current_host()
         )
     except UserInputRequest.DoesNotExist:
         return {"answers": {}}
@@ -2182,6 +2164,7 @@ def _user_input_response_value(request_id: int) -> Any:
         connection.close()
 
 
+@operation("questions/settle")
 def _record_default_user_input_response(
     request_id: int, response: dict[str, Any]
 ) -> dict[str, Any]:
@@ -2197,7 +2180,7 @@ def _record_default_user_input_response(
 
     try:
         updated = UserInputRequest.objects.filter(
-            pk=request_id, response__isnull=True
+            pk=request_id, instance__host_id=current_host(), response__isnull=True
         ).update(
             response=response,
             responded_at=timezone.now(),
@@ -2206,7 +2189,7 @@ def _record_default_user_input_response(
             return response
         stored = (
             UserInputRequest.objects.values_list("response", flat=True)
-            .filter(pk=request_id)
+            .filter(pk=request_id, instance__host_id=current_host())
             .first()
         )
         return stored if isinstance(stored, dict) else response
@@ -2239,20 +2222,14 @@ def _wait_for_decision(
     the user's pick with ``decline``.
     """
     from django.db import connection
-    from django.utils import timezone as tz
 
     deadline = time.monotonic() + _APPROVAL_WAIT_SECONDS
     while True:
         try:
-            decision, payload = ApprovalRequest.objects.values_list(
-                "decision", "decision_payload"
-            ).get(pk=request_id)
-        except ApprovalRequest.DoesNotExist:
-            # The row was deleted out from under the wait (e.g. an admin or
-            # cascade delete). This handler runs on the SDK reader thread, so
-            # letting the exception escape would tear down the entire turn;
-            # decline just this action instead, like the timeout path.
-            return ApprovalRequest.DECISION_DECLINE
+            result = _read_decision(request_id)
+            if result is None:
+                return ApprovalRequest.DECISION_DECLINE
+            decision, payload = result
         finally:
             connection.close()
         if decision:
@@ -2263,22 +2240,43 @@ def _wait_for_decision(
         # and the main loop can issue turn.interrupt(). Without this the first
         # Stop click is a silent no-op until a second click escalates to SIGKILL.
         if _cancel_requested or cancelled() or time.monotonic() >= deadline:
-            try:
-                updated = ApprovalRequest.objects.filter(
-                    pk=request_id, decision=""
-                ).update(
-                    decision=ApprovalRequest.DECISION_DECLINE,
-                    decided_at=tz.now(),
-                )
-                if updated:
-                    return ApprovalRequest.DECISION_DECLINE
-                # Zero rows matched → the user wrote a real decision in
-                # the window between the last read and this UPDATE.
-                # Honour it rather than overwriting with ``decline``.
-                final_decision, final_payload = ApprovalRequest.objects.values_list(
-                    "decision", "decision_payload"
-                ).get(pk=request_id)
-                return _stored_approval_decision(final_decision, final_payload)
-            finally:
-                connection.close()
+            return _record_live_approval_decision(request_id, ApprovalRequest.DECISION_DECLINE)
         time.sleep(_APPROVAL_POLL_INTERVAL)
+
+
+@operation("workers/check-notice")
+def _check_notice(instance_id: int, thread_id: str, steer_id: str) -> bool:
+    if steer_id.startswith("pr-"):
+        return SessionPullRequest.objects.filter(
+            thread_id=thread_id,
+            state__watch_notice__id=steer_id, state__watch_notice__worker=instance_id,
+        ).exists()
+    if steer_id.startswith("quota-"):
+        return SessionMetadata.objects.filter(
+            thread_id=thread_id, codex_archived=False,
+            quota_watch__pending__id=steer_id, quota_watch__pending__worker=instance_id,
+        ).exists()
+    _, subscription_id, through = steer_id.split("-")
+    return swarm.pending_board_notices().filter(
+        pk=int(subscription_id), recipient__thread_id=thread_id, steer_instance_id=instance_id,
+        steer_through_id=int(through), after_id__lt=int(through),
+    ).exists()
+
+
+@operation("approvals/read")
+def _read_decision(request_id: int) -> tuple[str, Any] | None:
+    return ApprovalRequest.objects.filter(
+        pk=request_id, instance__host_id=current_host(),
+    ).values_list("decision", "decision_payload").first()
+
+
+@operation("approvals/mode")
+def _approval_mode(instance_id: int) -> str | None:
+    return CodexInstance.objects.values_list("approval_mode", flat=True).filter(pk=instance_id).first()
+
+
+@operation("approvals/log")
+def _log_decision(instance_id: int, method: str, params: dict[str, Any], decision: str) -> int:
+    return ApprovalRequest.objects.create(
+        instance=shared.worker(instance_id), method=method, params=params, decision=decision, decided_at=timezone.now(),
+    ).pk
