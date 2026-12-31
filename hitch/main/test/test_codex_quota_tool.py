@@ -199,7 +199,14 @@ class CodexQuotaToolTests(TestCase):
             quota_watch.poll()
             signal.assert_called_once()
             offset = codex_worker._drain_steer_requests(turn, instance=worker, control_path=path, control_offset=0)
-            self.assertIn("secondary 39% remaining", turn.steer.call_args.args[0].text)
+            method, params = turn._client.request.call_args.args
+            self.assertEqual(method, "turn/steer")
+            self.assertEqual(params["expectedTurnId"], turn.id)
+            self.assertEqual(params["input"], [{"type": "text", "text": ""}])
+            self.assertTrue(params["clientUserMessageId"].startswith("hitch-async-quota-"))
+            context = params["additionalContext"][params["clientUserMessageId"]]
+            self.assertEqual((context["kind"], context["name"]), ("untrusted", "hitch_quota"))
+            self.assertIn("secondary 39% remaining", context["value"])
             quota_watch.poll()
             signal.assert_called_once()
             read.return_value = _quota_response(12, 61)
@@ -207,7 +214,8 @@ class CodexQuotaToolTests(TestCase):
             self.assertEqual(signal.call_count, 2)
             self.action("one", "unwatch")
             codex_worker._drain_steer_requests(turn, instance=worker, control_path=path, control_offset=offset)
-            turn.steer.assert_called_once()
+            turn._client.request.assert_called_once()
+            turn.steer.assert_not_called()
 
     @patch("hitch.main.runtime.app_server_pool.run_borrowed_op_with_retry")
     @patch.object(codex_pool, "steer_instance")

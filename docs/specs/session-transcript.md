@@ -186,6 +186,11 @@ space used by repetitive reasoning, command, file-change, and web-search activit
   a collapsible section. Legacy turns without separate Hitch instructions
   say none were recorded. User messages render their stored contents without
   stripping historical automatic instructions or other recognized text.
+- `ST-watch-results` PR and quota watch notices reach Codex as named, untrusted
+  tool outputs. The empty input that identifies a delivery renders once as
+  **Hitch Async Toolcall** with only `hitch.pr` or `hitch.quota` in live and saved
+  transcripts. Omit it from conversation reads and pending user bubbles. Identify
+  these inputs by their Hitch client IDs. Preserve user text and untagged history.
 - `ST-activity-runs`: Each consecutive run of two or more Reasoning, Command,
   File change, and Web search messages is rendered as one collapsible group.
   Thinking messages and every other transcript entry end the current group.

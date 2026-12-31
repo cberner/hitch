@@ -71,6 +71,7 @@ from openai_codex.generated.v2_all import (
     TurnError,
     TurnStartParams,
     TurnStatus,
+    TurnSteerResponse,
     UserInput,
     WorkspaceWriteSandboxPolicy,
 )
@@ -116,7 +117,7 @@ from hitch.main.runtime.question_transport import QuestionClient, is_user_input_
 from hitch.main.runtime.question_transport import QuestionCodex as Codex
 from hitch.main.runtime.systemd_isolation import worker_oom_context
 from hitch.main.runtime.turn_errors import CapacityFailureTracker
-from hitch.main.sessions.agent_tasks import SWARM_AGENT_KINDS
+from hitch.main.sessions.agent_tasks import SWARM_AGENT_KINDS, async_watch_tool, initial_message_id
 from hitch.main.sessions.hitch_instructions import combined_developer_instructions
 from hitch.main.sessions.session_images import render_shared_images
 from hitch.main.sessions.session_settings import _PLAN_MODE_REASONING_EFFORT
@@ -620,9 +621,9 @@ def _run_turn(
                     instance.model, instance.reasoning_effort = override
                     instance.save(update_fields=["model", "reasoning_effort"])
                 final_turn = None
-                client_message_id = f"hitch-instance-{instance.pk}"
+                client_message_id = initial_message_id(instance.pk, instance.agent_kind)
                 if attempt:
-                    client_message_id += f"-{retry_kind}-retry-{attempt}"
+                    client_message_id = f"hitch-instance-{instance.pk}-{retry_kind}-retry-{attempt}"
                 submission = (
                     notification_sequencer.begin_submission(
                         instance.thread_id,
@@ -1035,7 +1036,7 @@ def _drain_steer_requests(
             ):
                 _append_steer_ack(control_path, steer_id, delivered=False)
                 continue
-            sent = _try_steer(turn, text, input_image_paths=input_image_paths)
+            sent = _try_steer(turn, text, input_image_paths=input_image_paths, steer_id=steer_id)
             if not sent:
                 discard_input_attachment_paths(instance, input_image_paths)
             _append_steer_ack(control_path, request.get("id"), delivered=sent)
@@ -1149,12 +1150,31 @@ def _typed_turn_input(
     return input_items
 
 
+def _watch_input(client_id: str, tool: str, text: str) -> JsonObject:
+    # Codex renders untrusted context as function_call_output. Steering requires
+    # an input item, and its echoed ID binds idle starts to the physical turn.
+    # Each delivery needs its own key even when the output text repeats.
+    return {
+        "clientUserMessageId": client_id,
+        "input": [{"type": "text", "text": ""}],
+        "additionalContext": {client_id: {"kind": "untrusted", "name": f"hitch_{tool}", "value": text}},
+    }
+
+
 def _try_steer(
-    turn: TurnHandle, text: str, input_image_paths: list[str] | None = None
+    turn: TurnHandle, text: str, input_image_paths: list[str] | None = None, *, steer_id: str | None = None,
 ) -> bool:
-    """Send one SDK-level steer request; report whether it was attempted."""
+    """Send one SDK-level steer request; report whether it was accepted."""
     try:
-        turn.steer(_turn_input(text, input_image_paths))
+        client_id = f"hitch-async-{steer_id}"
+        if tool := async_watch_tool(client_id):
+            turn._client.request(
+                "turn/steer",
+                {"threadId": turn.thread_id, "expectedTurnId": turn.id, **_watch_input(client_id, tool, text)},
+                response_model=TurnSteerResponse,
+            )
+        else:
+            turn.steer(_turn_input(text, input_image_paths))
     except Exception:
         return False
     else:
@@ -1214,7 +1234,13 @@ def _start_turn(
         params: TurnStartParams | dict[str, Any] | None = None,
         for_handle: bool = False,
     ) -> Any:
-        if isinstance(params, TurnStartParams):
+        if tool := async_watch_tool(client_user_message_id):
+            watch = _watch_input(client_user_message_id, tool, prompt)
+            input_items = watch["input"]
+            if isinstance(params, TurnStartParams):
+                params = params.model_dump(mode="json", by_alias=True, exclude_none=True)
+            params = {**(params or {}), **watch}
+        elif isinstance(params, TurnStartParams):
             params = params.model_copy(
                 update={"client_user_message_id": client_user_message_id}
             )
@@ -1417,9 +1443,12 @@ def _serialize_event(
         payload_data = payload
     payload_data = _redact_local_image_paths(payload_data)
     event: dict[str, Any] = {"method": method, "payload": payload_data}
-    if instance and method == "item/completed" and isinstance(payload_data, dict):
+    if method in {"item/started", "item/completed"} and isinstance(payload_data, dict):
         item = payload_data.get("item")
-        if (isinstance(item, dict) and item.get("type") == "agentMessage"
+        if (isinstance(item, dict) and item.get("type") == "userMessage"
+                and (tool := async_watch_tool(item.get("clientId")))):
+            event["hitchAsyncTool"] = tool
+        if (instance and method == "item/completed" and isinstance(item, dict) and item.get("type") == "agentMessage"
                 and isinstance(item.get("text"), str) and "![" in item["text"]
                 and isinstance(item.get("id"), str)
                 and payload_data.get("threadId", instance.thread_id) == instance.thread_id):

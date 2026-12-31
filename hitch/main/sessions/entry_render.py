@@ -14,6 +14,7 @@ from typing import Any
 
 from hitch.main.formatting import looks_like_markdown, render_markdown
 from hitch.main.runtime.sdk_values import int_value, sequence_value, string_value, value_for
+from hitch.main.sessions.agent_tasks import async_watch_tool
 from hitch.main.sessions.session_images import render_shared_images
 
 _NON_MESSAGE_LABELS = {
@@ -71,6 +72,18 @@ def collapse_flat_entries(
         )
 
 
+def _display_input(entry: dict[str, Any]) -> dict[str, Any]:
+    if tool := async_watch_tool(entry.get("client_id")):
+        return {
+            **entry,
+            "kind": "tool_call",
+            "type": "hitchAsyncTool",
+            "label": "Hitch Async Toolcall",
+            "detail": f"hitch.{tool}",
+        }
+    return entry
+
+
 def _emit_collapsed_turn(
     turn: list[dict[str, Any]], session_id: str, *, allow_fallback_final: bool = True
 ) -> Iterator[dict[str, Any]]:
@@ -85,7 +98,7 @@ def _emit_collapsed_turn(
             # `collapse_flat_entries` splits on every user past the first, so
             # any user reaching this branch is the leading entry of the turn
             # and activity is empty.
-            display_entry = entry
+            display_entry = _display_input(entry)
         elif entry["kind"] == "agent":
             display_entry = _finalize_agent_entry({**_strip_phase(entry), "kind": "thinking"}, session_id)
         else:
@@ -174,11 +187,13 @@ def render_entries(thread: Any) -> Iterator[dict[str, Any]]:
                     agent_entry["memory_citation"] = memory_citation
                 display_entry = _finalize_agent_entry(agent_entry, session_id, string_value(value_for(item, "id")))
             elif item.type == "userMessage":
-                display_entry = {
+                client_id = getattr(item, "client_id", None)
+                display_entry = _display_input({
                     "kind": "user",
                     "text": user_message_text(item),
                     "timestamp": timestamp,
-                }
+                    **({"client_id": client_id} if client_id else {}),
+                })
             elif item.type == "plan":
                 display_entry = {
                     "kind": "plan",

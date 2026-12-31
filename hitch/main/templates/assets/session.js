@@ -1096,6 +1096,7 @@
                 commandExecution: "Command",
                 mcpToolCall: "MCP tool call",
                 dynamicToolCall: "Tool call",
+                hitchAsyncTool: "Hitch Async Toolcall",
                 fileChange: "File change",
                 webSearch: "Web search",
                 collabAgentToolCall: "Collab agent call",
@@ -1307,7 +1308,6 @@
             }
 
             function renderUserItem(item, timestampSeconds) {
-                if (pendingUser && pendingUser.parentNode) pendingUser.remove();
                 const wrap = document.createElement("div");
                 wrap.className = "entry";
                 wrap.dataset.itemId = item.id;
@@ -1686,6 +1686,7 @@
 
             function toolDetail(item) {
                 switch (item.type) {
+                    case "hitchAsyncTool": return "hitch." + item.tool;
                     case "commandExecution": return item.command || "";
                     case "mcpToolCall": return (item.server || "") + " / " + (item.tool || "");
                     case "fileChange":
@@ -1719,7 +1720,14 @@
                 const timestampSeconds = timestampSecondsForEvent(event);
                 switch (item.type) {
                     case "userMessage":
-                        renderUserItem(item, timestampSeconds);
+                        if (pendingUser && pendingUser.parentNode) pendingUser.remove();
+                        if (event.hitchAsyncTool) {
+                            renderToolCallItem({
+                                id: item.id, type: "hitchAsyncTool", tool: event.hitchAsyncTool,
+                            }, timestampSeconds);
+                        } else {
+                            renderUserItem(item, timestampSeconds);
+                        }
                         break;
                     case "agentMessage": renderAgentItem(item, timestampSeconds); break;
                     case "plan": renderPlanItem(item, payload.turnId, timestampSeconds); break;

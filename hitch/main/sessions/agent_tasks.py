@@ -20,6 +20,21 @@ PR_AGENT_KINDS = frozenset({PR_PUBLISH_AGENT_KIND, PR_WATCH_AGENT_KIND})
 _PR_WATCH_PROMPT_PREFIX = "Drive the follow-up for this pull request:"
 
 
+def initial_message_id(instance_id: int, agent_kind: str) -> str:
+    if agent_kind == PR_WATCH_AGENT_KIND:
+        return f"hitch-async-pr-instance-{instance_id}"
+    return f"hitch-instance-{instance_id}"
+
+
+def async_watch_tool(client_id: object) -> str:
+    """Only Hitch-assigned IDs identify watch results, never message text."""
+    if isinstance(client_id, str):
+        for tool in ("pr", "quota"):
+            if client_id.startswith(f"hitch-async-{tool}-"):
+                return tool
+    return ""
+
+
 @dataclass(frozen=True)
 class AgentTask:
     prompt: str
