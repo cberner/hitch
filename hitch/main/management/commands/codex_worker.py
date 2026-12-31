@@ -474,7 +474,10 @@ def _run_turn(
     )
     config = dataclasses.replace(
         config, config_overrides=(
-            *config.config_overrides, "features.step_model_switching=true", mcp_server.worker_config(),
+            *config.config_overrides,
+            "features.step_model_switching=true",
+            "tools.update_plan.enabled=true",
+            mcp_server.worker_config(),
         ),
     )
     normalized_effort = reasoning_effort.strip() if reasoning_effort else None

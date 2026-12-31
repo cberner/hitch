@@ -28,11 +28,16 @@ class StatusModel(http.server.BaseHTTPRequestHandler):
     def do_POST(self):  # noqa: N802 - BaseHTTPRequestHandler dispatches by HTTP verb
         request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         last = request["input"][-1]
-        if last["type"] == "function_call_output":
+        if last.get("call_id") == "call1":
             assert "Status updated" in str(last), last
+            item = {"type": "function_call", "id": "fc_2", "call_id": "call2", "name": "update_plan",
+                    "arguments": json.dumps({"plan": [{"step": "Send handoff", "status": "completed"}]})}
+        elif last["type"] == "function_call_output":
+            assert last["call_id"] == "call2", last
             item = {"type": "message", "id": "msg_1", "role": "assistant",
                     "content": [{"type": "output_text", "text": "Done"}]}
         else:
+            assert any(tool.get("name") == "update_plan" for tool in request["tools"])
             item = {"type": "function_call", "id": "fc_1", "call_id": "call1",
                     "namespace": "mcp__hitch", "name": "status",
                     "arguments": json.dumps({"bullets": ["  Remote handoff  "]})}
@@ -189,6 +194,7 @@ for action in ("read", "get_worktree"):
                 break
             time.sleep(1)
         assert worker.status == CodexInstance.STATUS_COMPLETED, (worker.status, worker.error)
+        assert b'<li class="plan-step completed">Send handoff</li>' in get(f"/sessions/{recipient}/")
         assert recipient.encode() in get("/")
         run_on(remote, f"""
 from hitch.main import swarm
