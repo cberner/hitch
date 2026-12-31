@@ -26,7 +26,10 @@ class MainConfig(AppConfig):
         if not settings.TESTING:
             pre_migrate.connect(_pin_migration_host, sender=self)
             if server_lifecycle.is_single_serving_process(include_wsgi_server_commands=True):
+                from hitch.main.runtime import mcp_server
+
                 checkouts.ensure_worktree_host()
+                mcp_server.start()
 
         # The keepalive self-gates to real server processes (where the shared
         # app-server pool is used), independent of whether the maintenance

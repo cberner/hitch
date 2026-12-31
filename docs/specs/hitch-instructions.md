@@ -14,6 +14,8 @@ setting, separately from personal/project instructions and user messages.
   switching modes and request the runtime's preset for that mode. After plan
   approval, the Default instructions supersede the previous Plan instructions.
   Keep Hitch guidance in the separate developer instructions.
+- `HI-mcp` Default guidance identifies the Hitch MCP server and explains
+  how to use `hitch.tools` to discover and invoke tools after an upgrade.
 - `HI-session-name` Default guidance asks Codex to use `hitch.session` with
   `action=rename` within the first two minutes of a new task. Describe the
   task in a few words and preserve any title the user chose.

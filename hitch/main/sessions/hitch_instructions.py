@@ -4,6 +4,8 @@ from hitch.main.sessions.pr_prompts import PR_PUBLISH_PROMPT
 from hitch.main.sessions.review_prompts import REVIEW_PROMPT
 
 DEFAULT_HITCH_EXTRA_INSTRUCTIONS = (
+    "Use Hitch MCP. After upgrades, call `hitch.tools` with {} to list tools or with "
+    "name and arguments to run one.\n\n"
     "Within the first two minutes of a new task, use `hitch.session` with "
     "`action=rename` to name the session in a few descriptive words. "
     "Keep user-chosen titles.\n\n"

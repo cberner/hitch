@@ -51,7 +51,6 @@ from hitch.main import checkouts
 from hitch.main.models import ApprovalRequest, CodexInstance, UserInputRequest, current_host
 from hitch.main.runtime import shared
 from hitch.main.runtime.api import operation
-from hitch.main.runtime.codex_tools import registered_dynamic_tool_specs
 from hitch.main.runtime.instruction_baseline import configured_developer_instructions, recorded_developer_instructions
 from hitch.main.sessions import session_index
 from hitch.main.sessions.hitch_instructions import combined_developer_instructions
@@ -173,10 +172,6 @@ def spawn_new_session(
         start_kwargs["approvalPolicy"] = approval[0]
         if approval[1] is not None:
             start_kwargs["approvalsReviewer"] = approval[1]
-    dynamic_tools = registered_dynamic_tool_specs()
-    if dynamic_tools:
-        start_kwargs["dynamicTools"] = dynamic_tools
-
     def _create_and_persist(codex: Codex) -> tuple[str, str | None]:
         nonlocal developer_instructions
         if developer_instructions is None and hitch_extra_instructions is not None:
@@ -1394,9 +1389,12 @@ def app_server_config(
     # SIGKILLs to this marker so a second checkout sharing the resolved codex
     # binary -- whose app-server command lines are otherwise identical -- is
     # never swept.
-    env = {reconciliation._APP_SERVER_DEPLOYMENT_ENV: reconciliation._app_server_deployment_id()}
+    env = {
+        reconciliation._APP_SERVER_DEPLOYMENT_ENV: reconciliation._app_server_deployment_id(),
+        "DJANGO_SECRET_KEY": "",
+    }
     if settings.HITCH_HOSTS:
-        env.update(HITCH_DAEMONS="", HITCH_DAEMON_TOKEN="", HITCH_SERVER_URL="", DJANGO_SECRET_KEY="")
+        env.update(HITCH_DAEMONS="", HITCH_DAEMON_TOKEN="", HITCH_SERVER_URL="")
     resolved_home = sqlite_home if sqlite_home is not None else _default_sqlite_home()
     if resolved_home is not None:
         env[_CODEX_SQLITE_HOME_ENV] = os.fspath(resolved_home)

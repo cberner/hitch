@@ -12,17 +12,17 @@ from hitch.main.models import SessionMetadata
 from hitch.main.runtime.codex_tools import (
     ToolContext,
     handle_dynamic_tool_call,
-    registered_dynamic_tool_specs,
+    mcp_tools,
 )
 
 
 class RenameSessionToolTests(TestCase):
     def test_registered_spec_targets_current_session(self) -> None:
-        specs = registered_dynamic_tool_specs()
+        specs = mcp_tools()
 
         self.assertNotIn("rename_session", [spec["name"] for spec in specs])
         tool = next(spec for spec in specs if spec["name"] == "session")
-        self.assertEqual(tool["namespace"], "hitch")
+        self.assertNotIn("namespace", tool)
         schema = tool["inputSchema"]
         self.assertEqual(schema["required"], ["action"])
         self.assertCountEqual(schema["properties"]["action"]["enum"], ["list", "read", "get_worktree", "rename"])

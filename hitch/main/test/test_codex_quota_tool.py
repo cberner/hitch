@@ -16,7 +16,7 @@ from openai_codex.generated.v2_all import GetAccountRateLimitsResponse
 from hitch.main.management.commands import codex_worker
 from hitch.main.models import CodexInstance, SessionMetadata
 from hitch.main.runtime import codex_pool, quota_watch, rate_limit
-from hitch.main.runtime.codex_tools import ToolContext, handle_dynamic_tool_call, registered_dynamic_tool_specs
+from hitch.main.runtime.codex_tools import ToolContext, handle_dynamic_tool_call, mcp_tools
 
 
 def _quota_response(used: int, secondary: int | None = 60) -> GetAccountRateLimitsResponse:
@@ -38,8 +38,8 @@ class CodexQuotaToolTests(TestCase):
         )
 
     def test_registration(self) -> None:
-        spec = next(spec for spec in registered_dynamic_tool_specs() if spec["name"] == "quota")
-        self.assertEqual(spec["namespace"], "hitch")
+        spec = next(spec for spec in mcp_tools() if spec["name"] == "quota")
+        self.assertNotIn("namespace", spec)
         self.assertEqual(spec["inputSchema"]["properties"]["action"]["enum"], ["get", "watch", "unwatch"])
         self.assertEqual(spec["inputSchema"]["required"], ["action"])
 

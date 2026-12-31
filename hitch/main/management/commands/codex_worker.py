@@ -90,7 +90,7 @@ from hitch.main.models import (
     UserInputRequest,
     current_host,
 )
-from hitch.main.runtime import disk_cleanup, shared
+from hitch.main.runtime import disk_cleanup, mcp_server, shared
 from hitch.main.runtime.api import operation
 from hitch.main.runtime.app_server_pool import open_codex_resumed
 from hitch.main.runtime.codex_events import (
@@ -114,9 +114,9 @@ from hitch.main.runtime.codex_pool import (
     worker_log_io_enabled,
 )
 from hitch.main.runtime.codex_tools import (
-    ToolContext,
     handle_dynamic_tool_call,
     is_dynamic_tool_call,
+    worker_context,
 )
 from hitch.main.runtime.mcp_approval import (
     MCP_ELICITATION_METHOD,
@@ -127,7 +127,7 @@ from hitch.main.runtime.question_transport import QuestionClient, is_user_input_
 from hitch.main.runtime.question_transport import QuestionCodex as Codex
 from hitch.main.runtime.systemd_isolation import worker_oom_context
 from hitch.main.runtime.turn_errors import CapacityFailureTracker
-from hitch.main.sessions.agent_tasks import SWARM_AGENT_KINDS, async_watch_tool, initial_message_id
+from hitch.main.sessions.agent_tasks import async_watch_tool, initial_message_id
 from hitch.main.sessions.hitch_instructions import combined_developer_instructions
 from hitch.main.sessions.session_images import render_shared_images
 from hitch.main.sessions.session_settings import _PLAN_MODE_REASONING_EFFORT
@@ -487,7 +487,9 @@ def _run_turn(
         sqlite_home=sqlite_home,
     )
     config = dataclasses.replace(
-        config, config_overrides=(*config.config_overrides, "features.step_model_switching=true"),
+        config, config_overrides=(
+            *config.config_overrides, "features.step_model_switching=true", mcp_server.worker_config(),
+        ),
     )
     normalized_effort = reasoning_effort.strip() if reasoning_effort else None
     effort = ReasoningEffort(normalized_effort) if normalized_effort else None
@@ -605,8 +607,12 @@ def _run_turn(
             control_cursor = _SteerControlCursor()
             for attempt in itertools.count():
                 if session is None:
+                    token = server.enter_context(mcp_server.worker_session(instance))
+                    worker_config = dataclasses.replace(
+                        config, env={**(config.env or {}), "HITCH_MCP_TOKEN": token},
+                    )
                     session = server.enter_context(open_codex_resumed(
-                        lambda: Codex(config=config),
+                        partial(Codex, config=worker_config),
                         thread_id=instance.thread_id,
                         resume_kwargs=resume_kwargs,
                         configure=_configure,
@@ -1910,18 +1916,7 @@ def _make_approval_handler(
         if is_dynamic_tool_call(method):
             return handle_dynamic_tool_call(
                 params,
-                ToolContext(
-                    cwd=instance.cwd,
-                    thread_id=instance.thread_id,
-                    instance_id=instance.pk,
-                    # Swarm turns use the ordinary session's tool permissions.
-                    agent_kind="" if instance.agent_kind in SWARM_AGENT_KINDS else instance.agent_kind,
-                    user_message_index=instance.user_message_index,
-                    cancel_requested=lambda: _cancel_requested or question_cancelled(),
-                    on_response_sent=on_response_sent,
-                    enable_memories=instance.enable_memories,
-                    web_search_mode=instance.web_search_mode or None,
-                ),
+                worker_context(instance, lambda: _cancel_requested or question_cancelled(), on_response_sent),
             )
         if _is_user_input_request_method(method):
             return _handle_user_input_request(

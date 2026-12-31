@@ -61,10 +61,11 @@ explicitly unwatched.
     `watching` indicating whether the subscription remains active.
   - `unwatch` cancels the subscription without reading GitHub and returns
     `watching: false`.
-- `PRWATCH-upgrade-capability`: Codex threads retain their original tool list.
-  Older threads keep the bounded blocking `hitch.watch_pr` and separate
-  `hitch.unwatch_pr` contract, including idle follow-up. Auto-PR requires
-  the new tool or both legacy tools. Historical registrations stay inactive.
+- `PRWATCH-upgrade-capability` Every Hitch worker provides `hitch.pr` through
+  MCP, including Auto-PR follow-ups on threads without persisted PR tools.
+  Older threads keep their bounded blocking `hitch.watch_pr` and separate
+  `hitch.unwatch_pr` contract, including idle follow-up. Historical
+  registrations stay inactive.
 - `PRWATCH-url-input`: Require a full GitHub pull-request URL and an existing
   working directory for GitHub reads. Cached reads and cancellation work even
   after checkout removal.
@@ -72,17 +73,19 @@ explicitly unwatched.
   review threads and status checks.
 - `PRWATCH-bounded`: Both GitHub reads return after one observation even when
   gates are pending. Each GitHub command and the entire observation are bounded.
-  Dynamic watch calls leave the transport reader free to receive request
+  Watch calls leave the transport reader free to receive request
   cancellation and turn completion. Cancelled calls do not acknowledge feedback
   that was never returned to the agent.
   Feedback acknowledgement runs after the transport writes the response, so
   cancellation while preparing the response or a failed write leaves evidence
   available for background delivery.
   Acknowledgement failures do not disable the transport or later tool calls.
-  Observation processing, including post-merge Auto-pull, finishes before the
-  response is sent; the post-send callback only advances delivery cursors.
+  The MCP deadline covers observation, local Git checks and post-merge
+  Auto-pull. These finish before the response is sent. The post-send callback
+  only advances delivery cursors.
   Normal worker shutdown cancels reads and waits for already-started tool
-  operations, including Auto-pull, to finish cleanup before exiting.
+  operations, including Auto-pull, to finish cleanup before exiting. This
+  applies even if a different service process now accepts new calls.
 - `PRWATCH-results`: JSON snapshots contain `status`, `summary`, `feedback`,
   `feedback_fingerprint`, `pr`, `gates` and `blockers`. The model chooses
   what to do with the evidence.
