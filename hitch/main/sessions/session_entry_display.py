@@ -23,6 +23,7 @@ from hitch.main.models import (
 from hitch.main.runtime import codex_events, codex_pool, rollout
 from hitch.main.runtime.turn_errors import is_model_connection_failure
 from hitch.main.sessions import session_index
+from hitch.main.sessions.agent_tasks import PR_WATCH_AGENT_KIND, initial_message_id
 from hitch.main.sessions.entry_render import (
     collapse_flat_entries,
     render_entries,
@@ -114,7 +115,7 @@ def _mark_active_history_user_entries(entries: list[dict[str, Any]], active: Cod
     if identity is None:
         return
     for entry in entries:
-        if entry.get("kind") != "user":
+        if entry.get("kind") != "user" and entry.get("type") != "hitchAsyncTool":
             continue
         client_id = entry.get("client_id")
         if isinstance(client_id, str):
@@ -131,10 +132,13 @@ def _mark_active_history_user_entries(entries: list[dict[str, Any]], active: Cod
 
 def _active_turn_start_index(entries: list[dict[str, Any]], active: CodexInstance | None) -> int | None:
     active_text = _active_user_message_text(active)
-    if not active_text:
+    if active is None or not active_text:
         return None
+    expected_id = initial_message_id(active.pk, active.agent_kind)
     for index in range(len(entries) - 1, -1, -1):
         entry = entries[index]
+        if entry.get("type") == "hitchAsyncTool" and entry.get("client_id") == expected_id:
+            return index
         active_marker = entry.get("_hitch_active_user")
         if entry.get("kind") == "user" and (
             active_marker is True or ("_hitch_active_user" not in entry and entry.get("text") == active_text)
@@ -145,7 +149,7 @@ def _active_turn_start_index(entries: list[dict[str, Any]], active: CodexInstanc
 
 def _event_log_contains_original_user(lines: Iterable[bytes], active: CodexInstance) -> bool:
     """Identify this worker's submitted user item, not a later steer."""
-    expected_client_id = f"hitch-instance-{active.pk}"
+    expected_client_id = initial_message_id(active.pk, active.agent_kind)
     first_user_item: dict[str, Any] | None = None
     for line in lines:
         if _STREAM_USER_MESSAGE_MARKER not in line:
@@ -224,7 +228,7 @@ def _pending_user_prompt(active: CodexInstance | None) -> str:
     placeholder. The streaming JS removes the bubble as soon as the
     real ``userMessage`` event lands.
     """
-    if active is None:
+    if active is None or active.agent_kind == PR_WATCH_AGENT_KIND:
         return ""
     return _active_user_message_text(active)
 
@@ -248,7 +252,7 @@ def _active_history_user_identity(
         text=_active_user_message_text(active),
         prompt=active.prompt,
         started_at=active.started_at.timestamp(),
-        client_id=f"hitch-instance-{active.pk}",
+        client_id=initial_message_id(active.pk, active.agent_kind),
     )
 
 

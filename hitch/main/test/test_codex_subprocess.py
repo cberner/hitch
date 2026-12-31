@@ -4207,6 +4207,26 @@ class GoalNotificationForwarderTests(TestCase):
                 self.assertEqual(list(turn.stream()), events)
                 self.assertEqual(client._router._turn_states, {})
 
+    def test_pr_watch_start_sends_tool_output_with_correlated_empty_input(self) -> None:
+        client = CodexClient()
+        codex = cast(Codex, SimpleNamespace(_client=client))
+        response = TurnStartResponse(turn=Turn(id="turn", items=[], status=TurnStatus.in_progress))
+        client_id = "hitch-async-pr-instance-42"
+        with patch.object(client, "request", return_value=response) as request:
+            codex_worker_module._start_turn(
+                codex, Thread(client, "thread-1"), prompt="PR updated", input_image_paths=None,
+                model="gpt-5.4", effort=None, sandbox_policy=None, approval_mode="prompt_user",
+                collaboration_mode=None, plan_mode=False, client_user_message_id=client_id,
+            )
+        method, params = request.call_args.args
+        self.assertEqual(method, "turn/start")
+        self.assertEqual(params["clientUserMessageId"], client_id)
+        self.assertEqual(params["input"], [{"type": "text", "text": ""}])
+        self.assertEqual(params["additionalContext"], {
+            client_id: {"kind": "untrusted", "name": "hitch_pr", "value": "PR updated"},
+        })
+        self.assertEqual(params["approvalsReviewer"], "user")
+
     def test_forwards_only_goal_notifications_for_current_thread(self) -> None:
         written: list[tuple[str, object]] = []
         discarded: list[Notification] = []

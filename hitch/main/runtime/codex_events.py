@@ -15,6 +15,7 @@ from typing import Any, TypeVar
 
 from hitch.main.models import CodexInstance
 from hitch.main.runtime.sdk_values import is_nonbool_int
+from hitch.main.sessions.agent_tasks import async_watch_tool
 
 logger = logging.getLogger(__name__)
 
@@ -65,6 +66,8 @@ def _message_is_oom_retry(event: dict[str, Any], thread_id: str, _order: int) ->
     if event.get("method") != "item/completed" or not isinstance(item, dict):
         return None
     if item.get("type") == "userMessage":
+        if async_watch_tool(item.get("clientId")):
+            return None
         if re.fullmatch(r"hitch-instance-\d+-oom-retry-\d+", str(item.get("clientId"))):
             return None
         return False

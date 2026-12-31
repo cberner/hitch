@@ -173,6 +173,18 @@ class SessionNoticeTests(TestCase):
                 emit("model/safetyBuffering/updated", showBufferingUi=True)
                 emit("model/safetyBuffering/updated", showBufferingUi=False)
                 self.assertFalse(notice.is_visible())
+                for method in ("item/started", "item/completed"):
+                    event = _serialize_event(method, {
+                        "threadId": "session", "turnId": "turn", "item": {
+                            "id": "watch", "type": "userMessage", "clientId": "hitch-async-quota-123",
+                            "content": [{"type": "text", "text": ""}],
+                        },
+                    })
+                    page.evaluate("data => streamHandlers.message({data})", event)
+                watch = page.locator('[data-item-id="watch"]')
+                self.assertEqual(watch.locator(".role").text_content(), "Hitch Async Toolcall")
+                self.assertEqual(watch.locator(".tool-call").text_content(), "hitch.quota")
+                self.assertEqual(watch.locator(".user").count(), 0)
                 # A live screenshot should fit the mobile conversation and link to the original.
                 screenshot = page.screenshot()
                 with TemporaryDirectory() as cwd, self.settings(HITCH_HOME_DIR=Path(cwd)):

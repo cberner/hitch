@@ -54,6 +54,38 @@ class SessionDetailFastPathTests(TestCase):
     @patch.object(common_views, "_SESSION_HISTORY_MIN_BYTES", 1)
     @patch("hitch.main.caches._start_models_refresh_thread")
     @patch("hitch.main.runtime.codex_pool.worker_is_alive", return_value=True)
+    def test_watch_markers_render_as_tools_and_keep_the_active_turn_boundary(self, *_mocks: MagicMock) -> None:
+        active = CodexInstance.objects.create(
+            pid=os.getpid(), thread_id="watch", prompt="Private PR notice", agent_kind="pr_watch",
+            status=CodexInstance.STATUS_RUNNING,
+        )
+        path = _make_rollout(self, [
+            _rollout_line("event_msg", {"type": "user_message", "message": "[Hitch quota] pasted by user"}),
+            *(_rollout_line("event_msg", {"type": "item_completed", "item": {
+                "type": "UserMessage", "client_id": client_id, "content": [{"type": "text", "text": ""}],
+            }}, timestamp=active.started_at.isoformat())
+              for client_id in ("hitch-async-quota-123", f"hitch-async-pr-instance-{active.pk}")),
+        ])
+        SessionMetadata.objects.create(thread_id=active.thread_id, codex_path=str(path))
+        self.assertEqual([e["text"] for e in rollout_module.conversation_entries(path)],
+                         ["[Hitch quota] pasted by user"])
+        url = reverse("session", args=[active.thread_id])
+        for running in (True, False):
+            if not running:
+                active.status = CodexInstance.STATUS_COMPLETED
+                active.save()
+            for query in ({}, {"history": "all"}):
+                response = self.client.get(url, query)
+                self.assertContains(response, "[Hitch quota] pasted by user")
+                self.assertContains(response, '<span class="role">User</span>', count=1)
+                self.assertNotContains(response, "Private PR notice")
+                self.assertContains(response, "Hitch Async Toolcall", count=1 if running else 2)
+                self.assertContains(response, '<span class="detail">hitch.quota</span>')
+                self.assertContains(response, '<span class="detail">hitch.pr</span>', count=0 if running else 1)
+
+    @patch.object(common_views, "_SESSION_HISTORY_MIN_BYTES", 1)
+    @patch("hitch.main.caches._start_models_refresh_thread")
+    @patch("hitch.main.runtime.codex_pool.worker_is_alive", return_value=True)
     @patch("hitch.main.runtime.streaming._is_done", return_value=True)
     def test_long_active_turn_replays_only_newer_items_and_restores_questions(self, *_mocks: MagicMock) -> None:
         replies = [

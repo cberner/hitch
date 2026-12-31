@@ -26,6 +26,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from hitch.main.sessions.agent_tasks import async_watch_tool
+
 logger = logging.getLogger(__name__)
 
 # Function names codex assigns to shell-like tools (see
@@ -140,7 +142,10 @@ def conversation_entries(path: Path) -> list[dict[str, Any]]:
             elif entry.get("type") != "turn_context":
                 continue
             lines.append(entry)
-    return [entry for entry in _entries_from_lines(lines) if entry["kind"] in ("agent", "user", "plan")]
+    return [
+        entry for entry in _entries_from_lines(lines)
+        if entry["kind"] in ("agent", "user", "plan") and not async_watch_tool(entry.get("client_id"))
+    ]
 
 
 def iter_entries(rollout_path: Path) -> Iterator[dict[str, Any]]:
