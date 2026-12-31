@@ -957,7 +957,6 @@ def _render_session_detail(
             "status_bullets": agent_status.for_thread(session_id),
             "goal": goal.as_context() if goal else None,
             "task_plan": task_plan,
-            "session_diff_url": reverse("session_diff", args=[session_id]),
             "projects": projects,
             "session_project": session_project,
             "session_project_id": session_project.pk if session_project is not None else "",

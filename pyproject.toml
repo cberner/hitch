@@ -15,7 +15,6 @@ dependencies = [
     "markdown-it-py>=4.0,<5.0",
     "openai-codex==0.174.0",
     "pydantic>=2.10,<3",
-    "Pygments==2.20.0",
 ]
 
 [dependency-groups]
@@ -54,10 +53,6 @@ django_settings_module = "hitch.settings.dev"
 [[tool.mypy.overrides]]
 module = ["*.migrations.*"]
 ignore_errors = true
-
-[[tool.mypy.overrides]]
-module = ["pygments", "pygments.*"]
-ignore_missing_imports = true
 
 [tool.ruff]
 line-length = 120

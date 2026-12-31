@@ -43,7 +43,7 @@ git worktrees isolate agent edits under `~/.hitch/worktrees`.
 - Gunicorn for the installed systemd HTTP service
 - SQLite via Django's built-in database backend
 - `openai-codex` for Codex app-server and thread APIs
-- `markdown-it-py` and Pygments for rendering formatted model output
+- `markdown-it-py` for rendering formatted model output
 - `uv` for dependency management and environment setup
 - `just` for local development, test, and formatting tasks
 - Ruff, mypy, `django-stubs`, and `django-stubs-ext` for linting and type checks

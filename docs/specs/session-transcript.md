@@ -212,16 +212,8 @@ space used by repetitive reasoning, command, file-change, and web-search activit
   replay window. Deltas for incomplete items remain available so reconnecting
   clients can recover their current text.
 - `ST-bounded-diff-spool`: Live worker event logs omit cumulative
-  `turn/diff/updated` snapshots because the active page does not expose a diff
-  preview. After the turn, opening the diff builds its preview directly
-  from the worktree. Disk-pressure cleanup removes these obsolete snapshots
-  from oversized logs created by older Hitch versions.
-- `ST-diff-on-demand`: Inactive session pages offer View diff without building
-  or rendering a diff during the initial page request. Each dialog opening reads
-  the current worktree with HTTP caching disabled. Show loading, empty, and
-  retryable failure states; an older request must not overwrite a newer opening.
-  Unreadable working trees and failed Git reads must never appear as a clean
-  diff. A running turn keeps the diff unavailable.
+  `turn/diff/updated` snapshots. Disk-pressure cleanup removes these obsolete
+  snapshots from oversized logs created by older Hitch versions.
 - `ST-agent-images`: When a Hitch worker receives a completed agent message,
   including commentary, snapshot local Markdown images such as
   `![Mobile layout](screenshots/mobile.png)`. Display responsive inline

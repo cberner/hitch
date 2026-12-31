@@ -20,7 +20,6 @@ from django.views.decorators.http import require_http_methods
 from openai_codex import CodexError
 from openai_codex.errors import InvalidRequestError
 
-from hitch.main.diffs import build_worktree_diff
 from hitch.main.runtime import app_server_pool, codex_pool, reconciliation, rollout, streaming
 from hitch.main.runtime.input_images import image_type
 from hitch.main.runtime.rollout_state import (
@@ -75,35 +74,6 @@ def session_image(request: HttpRequest, session_id: str, key: str) -> FileRespon
     response["X-Content-Type-Options"] = "nosniff"
     response["Cache-Control"] = "no-store"
     return response
-
-
-@require_http_methods(["GET"])
-def session_diff(request: HttpRequest, session_id: str) -> HttpResponse:
-    reconciliation.reconcile_dead_for_thread(session_id)
-    if _active_instance_for(session_id) is not None:
-        return common._prevent_stale_cache(HttpResponse(
-            "The diff is available after the running turn finishes.", status=409,
-        ))
-    metadata = _session_detail_metadata(session_id)
-    cwd: str | None
-    if metadata is not None:
-        cwd = metadata.cwd
-    else:
-        try:
-            resumed = app_server_pool.run_borrowed_op_with_retry(
-                common.Codex,
-                lambda codex: codex._client.thread_read(session_id, include_turns=False),
-                enable_memories=_stored_settings(request).enable_memories,
-            )
-        except InvalidRequestError as exc:
-            raise Http404("session not found") from exc
-        cwd = common._thread_cwd(resumed.thread)
-    diff_view = build_worktree_diff(cwd)
-    if diff_view.error:
-        return common._prevent_stale_cache(HttpResponse(diff_view.error, status=503))
-    return common._prevent_stale_cache(render(
-        request, "_session_diff.html", {"diff_view": diff_view},
-    ))
 
 
 @require_http_methods(["GET"])

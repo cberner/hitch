@@ -93,7 +93,7 @@ thread predates the tool. Hitch does not edit persisted Codex registrations.
   Return branch, HEAD, base, commit history with patches, and separate staged,
   unstaged and nonignored untracked changes. Show commits since the default
   branch merge base or all local history if there is no base or `all_commits`
-  is true. Use the session diff's per-file preview limits and notices for
+  is true. Limit untracked previews to 200,000 bytes per file. Include notices for
   large, binary or symlinked untracked files. Never change either checkout.
 - `SESSIONTOOLS-rename-current` Rename only the invoking session, even when
   unassigned. Reject target IDs.
