@@ -1,4 +1,4 @@
-<div data-usage-root data-refresh-url="{% url 'usage_refresh' %}{% if host_ids %}?host={{ current_host }}{% endif %}" data-profile="{% if show_project_usage_summary %}1{% else %}0{% endif %}" data-cursor="{{ usage_cursor }}" data-should-poll="{{ usage_should_poll|yesno:'true,false' }}">
+<div data-usage-root data-refresh-url="{% url 'usage_refresh' %}{% if host_ids %}?host={{ current_host }}{% endif %}" data-cursor="{{ usage_cursor }}" data-should-poll="{{ usage_should_poll|yesno:'true,false' }}">
         <section class="usage-section" aria-labelledby="lifetime-title">
             <p class="section-label">Token usage</p>
             <div class="usage-header">
@@ -47,7 +47,7 @@
                     </div>
                 </div>
             </div>
-            {% if show_project_usage_summary and current_project and lifetime_usage.selected_project %}
+            {% if current_project and lifetime_usage.selected_project %}
             <div class="project-usage-summary" aria-labelledby="active-project-usage-title">
                 <div class="usage-subheader">
                     <h3 id="active-project-usage-title">

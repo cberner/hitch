@@ -405,18 +405,9 @@ def index(request: HttpRequest) -> HttpResponse:
     return common._prevent_stale_cache(response)
 
 @require_http_methods(["GET"])
-def usage(request: HttpRequest) -> HttpResponse:
-    usage_context = common._usage_context(request)
-    response = render(request, "usage.html", usage_context.template_context)
-    _apply_cookie_updates(response, usage_context.cookie_updates)
-    return common._prevent_stale_cache(response)
-
-
-@require_http_methods(["GET"])
 def usage_refresh(request: HttpRequest) -> HttpResponse:
     usage_context = common._usage_context(request)
     context = usage_context.template_context
-    context["show_project_usage_summary"] = request.GET.get("profile") == "1"
     response = JsonResponse({
         "html": render_to_string("_usage_sections.html", context, request=request),
         "should_poll": context["usage_should_poll"],

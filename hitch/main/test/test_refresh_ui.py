@@ -39,9 +39,9 @@ class UsageRefreshTests(TestCase):
         self.enterContext(patch.object(token_usage, "_USAGE_TOKEN_REFRESH_FAILED", False))
         self.enterContext(patch.object(token_usage, "_USAGE_TOKEN_REFRESH_IN_FLIGHT", False))
 
-    def poll(self, cursor: str, *, profile: bool = False) -> dict[str, Any]:
+    def poll(self, cursor: str) -> dict[str, Any]:
         with self.captureOnCommitCallbacks(execute=True):
-            response = self.client.get(reverse("usage_refresh"), {"cursor": cursor, "profile": "1" if profile else "0"})
+            response = self.client.get(reverse("usage_refresh"), {"cursor": cursor})
         self.assertEqual(response["Cache-Control"], "no-store")
         result: dict[str, Any] = response.json()
         return result
@@ -56,7 +56,7 @@ class UsageRefreshTests(TestCase):
             self.captureOnCommitCallbacks(execute=True),
             patch.object(token_usage, "_rollout_file_state_from_value") as stat,
         ):
-            initial = self.client.get(reverse("usage"))
+            initial = self.client.get(reverse("profile"))
         stat.assert_not_called()
         self.assertTrue(initial.context["usage_should_poll"])
         cursor = initial.context["usage_cursor"]
@@ -75,7 +75,7 @@ class UsageRefreshTests(TestCase):
         self.start_tokens.assert_not_called()
 
     def test_index_poll_waits_for_both_sources_then_refreshes_new_rows(self) -> None:
-        initial = self.client.get(reverse("usage"))
+        initial = self.client.get(reverse("profile"))
         cursor = initial.context["usage_cursor"]
         common._USAGE_SESSION_INDEX_REFRESH_RESULTS[False] = (timezone.now(), False)
         self.assertTrue(self.poll(cursor)["should_poll"])
@@ -103,7 +103,7 @@ class UsageRefreshTests(TestCase):
         )
         row = _seed_usage_metadata("racing", path=path)
         _cache_token_usage("racing", input_tokens=10, cached_input_tokens=0, output_tokens=20, total_tokens=30)
-        initial = self.client.get(reverse("usage"))
+        initial = self.client.get(reverse("profile"))
         aggregate = token_usage._lifetime_token_usage_for_metadata
 
         def finish_after_read(*args: Any, **kwargs: Any) -> dict[str, Any]:
@@ -130,7 +130,7 @@ class UsageRefreshTests(TestCase):
                 )
             ],
         )
-        initial = self.client.get(reverse("usage"))
+        initial = self.client.get(reverse("profile"))
         self.assertIsNone(initial.context["lifetime_usage"])
         with patch("hitch.main.views.common.Codex") as codex:
             client = _setup_codex(codex, threads=[_session("cold", path=str(path))])
@@ -170,7 +170,7 @@ class UsageRefreshTests(TestCase):
         SessionMetadata.objects.update(usage_last_checked_at=timezone.now())
         token_usage._USAGE_TOKEN_REFRESH_FAILED = True
         token_usage._USAGE_TOKEN_REFRESH_FINISHED_AT = timezone.now() - timedelta(seconds=5)
-        response = self.client.get(reverse("usage"))
+        response = self.client.get(reverse("profile"))
         self.assertEqual(response.context["usage_status"], "fresh")
         self.assertFalse(response.context["usage_should_poll"])
 
@@ -181,7 +181,7 @@ class UsageRefreshTests(TestCase):
         SessionMetadata.objects.update(usage_last_checked_at=timezone.now() - timedelta(minutes=5))
         # Hide an existing row from the index without clearing its check time.
         SessionMetadata.objects.filter(pk=omitted.pk).update(codex_updated_at=None)
-        initial = self.client.get(reverse("usage"))
+        initial = self.client.get(reverse("profile"))
         token_usage._refresh_usage_token_cache_best_effort(token_usage._usage_token_refresh_candidates([included]))
         SessionMetadata.objects.filter(pk=omitted.pk).update(codex_updated_at=timezone.now())
         pending = self.poll(initial.context["usage_cursor"])
@@ -206,7 +206,7 @@ class UsageRefreshTests(TestCase):
         SessionMetadata.objects.filter(pk=omitted.pk).update(
             codex_updated_at=None, usage_last_checked_at=timezone.now() - timedelta(minutes=5)
         )
-        initial = self.client.get(reverse("usage"))
+        initial = self.client.get(reverse("profile"))
         token_usage._refresh_usage_token_cache_best_effort(token_usage._usage_token_refresh_candidates([broken]))
         self.assertTrue(token_usage._USAGE_TOKEN_REFRESH_FAILED)
         SessionMetadata.objects.filter(pk=omitted.pk).update(codex_updated_at=timezone.now())
@@ -224,7 +224,7 @@ class UsageRefreshTests(TestCase):
 
     def test_sweep_failure_before_row_checks_is_terminal(self) -> None:
         row = _seed_usage_metadata("failed")
-        initial = self.client.get(reverse("usage"))
+        initial = self.client.get(reverse("profile"))
         with patch.object(token_usage, "_usage_token_refresh_work_batches", side_effect=RuntimeError("unavailable")):
             token_usage._refresh_usage_token_cache_best_effort(token_usage._usage_token_refresh_candidates([row]))
         result = self.poll(initial.context["usage_cursor"])
@@ -232,7 +232,7 @@ class UsageRefreshTests(TestCase):
         self.assertEqual(signing.loads(result["cursor"], salt="usage-refresh")["status"], "failed")
 
     def test_failed_index_and_unavailable_coverage_stop_polling(self) -> None:
-        initial = self.client.get(reverse("usage"))
+        initial = self.client.get(reverse("profile"))
         cursor = initial.context["usage_cursor"]
         for failed, status in ((False, "unavailable"), (True, "failed")):
             with self.subTest(failed=failed):
@@ -252,7 +252,7 @@ class UsageRefreshTests(TestCase):
                 _cache_token_usage(
                     status, input_tokens=12, cached_input_tokens=0, output_tokens=23, total_tokens=35, path=""
                 )
-                initial = self.client.get(reverse("usage"))
+                initial = self.client.get(reverse("profile"))
                 if missing:
                     path.unlink()
                 with (
@@ -283,46 +283,40 @@ class UsageRefreshTests(TestCase):
         ):
             initial = self.client.get(reverse("profile"))
         self.assertTrue(initial.context["usage_should_poll"])
-        result = self.poll(initial.context["usage_cursor"], profile=True)
+        result = self.poll(initial.context["usage_cursor"])
         self.assertFalse(result["should_poll"])
-        self.assertIn('data-profile="1"', result["html"])
         self.assertIn("project-usage-card", result["html"])
-        self.assertNotIn("project-usage-card", self.poll(initial.context["usage_cursor"])["html"])
 
     def test_quota_checked_time_uses_browser_timezone_after_load_and_refresh(self) -> None:
         from playwright.sync_api import Error as PlaywrightError
         from playwright.sync_api import sync_playwright
 
         checked_at = datetime(2026, 1, 15, 2, 30, 45, tzinfo=UTC)
-        responses = {}
-        for surface in ("profile", "usage"):
-            with patch.object(caches, "_rate_limits_for_usage_context") as quota:
-                quota.return_value = caches._RateLimitsUsageState({"limit_name": "Codex"}, False, checked_at)
-                initial = self.client.get(reverse(surface))
-                quota.return_value = caches._RateLimitsUsageState(
-                    {"limit_name": "Codex"}, False, checked_at + timedelta(hours=1)
-                )
-                refreshed = self.poll(initial.context["usage_cursor"], profile=surface == "profile")
-                responses[surface] = (initial.content.decode(), refreshed)
+        with patch.object(caches, "_rate_limits_for_usage_context") as quota:
+            quota.return_value = caches._RateLimitsUsageState({"limit_name": "Codex"}, False, checked_at)
+            initial = self.client.get(reverse("profile"))
+            quota.return_value = caches._RateLimitsUsageState(
+                {"limit_name": "Codex"}, False, checked_at + timedelta(hours=1)
+            )
+            refreshed = self.poll(initial.context["usage_cursor"])
         with sync_playwright() as playwright:
             try:
                 browser = playwright.chromium.launch(headless=True)
             except PlaywrightError as exc:
                 self.skipTest(f"playwright browser unavailable: {exc}")
             try:
-                for surface, zone, initial_text, refreshed_text in (
-                    ("profile", "America/Los_Angeles", "Jan 14, 2026, 6:30:45 PM PST", "Jan 14, 2026, 7:30:45 PM PST"),
-                    ("usage", "Asia/Kolkata", "Jan 15, 2026, 8:00:45 AM GMT+5:30", "Jan 15, 2026, 9:00:45 AM GMT+5:30"),
+                for zone, initial_text, refreshed_text in (
+                    ("America/Los_Angeles", "Jan 14, 2026, 6:30:45 PM PST", "Jan 14, 2026, 7:30:45 PM PST"),
+                    ("Asia/Kolkata", "Jan 15, 2026, 8:00:45 AM GMT+5:30", "Jan 15, 2026, 9:00:45 AM GMT+5:30"),
                 ):
-                    with self.subTest(surface=surface, timezone=zone):
-                        html, refreshed = responses[surface]
+                    with self.subTest(timezone=zone):
                         page = browser.new_page(locale="en-US", timezone_id=zone)
                         page.clock.install()
-                        url = "http://hitch.test" + reverse(surface)
-                        page.route(url, lambda route, _request, html=html: route.fulfill(body=html))
+                        url = "http://hitch.test" + reverse("profile")
+                        page.route(url, lambda route: route.fulfill(body=initial.content.decode()))
                         page.route(
                             "http://hitch.test/usage/refresh/**",
-                            lambda route, _request, refreshed=refreshed: route.fulfill(json=refreshed),
+                            lambda route: route.fulfill(json=refreshed),
                         )
                         page.goto(url)
                         timestamp = page.locator("time[data-quota-checked-at]")
@@ -366,7 +360,7 @@ class UsageRefreshTests(TestCase):
         )
         usage = self.client.get(reverse("profile"))
         token_usage._refresh_usage_token_cache_best_effort(token_usage._usage_token_refresh_candidates([row]))
-        usage_result = self.poll(usage.context["usage_cursor"], profile=True)
+        usage_result = self.poll(usage.context["usage_cursor"])
         other = _seed_usage_metadata("other-browser", path=path, project=project)
         other.codex_updated_at = (row.codex_updated_at or timezone.now()) - timedelta(days=1)
         other.save(update_fields=["codex_updated_at"])

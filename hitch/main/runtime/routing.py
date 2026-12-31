@@ -71,7 +71,7 @@ def _owner(request: HttpRequest) -> str:
         return current_host()
     if match.url_name == "new_session" and "host" not in request.GET:
         return _placement(request)
-    if match.url_name in {"new_session", "new_project", "profile", "nuke_codex", "usage", "usage_refresh"}:
+    if match.url_name in {"new_session", "new_project", "profile", "nuke_codex", "usage_refresh"}:
         return request.GET.get("host", current_host())
     thread = match.kwargs.get("session_id")
     if not thread:

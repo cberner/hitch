@@ -477,11 +477,11 @@ class SettingsPageRenderTests(TestCase):
         )
 
     @patch("hitch.main.caches.Codex")
-    def test_usage_page_hides_rate_limits_when_unsupported(
+    def test_profile_usage_hides_rate_limits_when_unsupported(
         self, mock_codex: MagicMock
     ) -> None:
         """Local-dev (ollama) and older Codex builds reject the rate-limits
-        method; the usage page must still render with an empty state."""
+        method; the profile page must still render with an empty state."""
         _clear_rate_limits_cache()
         self.addCleanup(_clear_rate_limits_cache)
         _configure_codex(
@@ -497,7 +497,7 @@ class SettingsPageRenderTests(TestCase):
             patch("hitch.main.caches._start_models_refresh_thread"),
             patch("hitch.main.caches._start_rate_limits_refresh_thread"),
         ):
-            response = self.client.get(reverse("usage"))
+            response = self.client.get(reverse("profile"))
 
         self.assertEqual(response.status_code, 200)
         self.assertContains(response, 'aria-labelledby="quota-title"')
@@ -506,7 +506,7 @@ class SettingsPageRenderTests(TestCase):
         self.assertNotContains(response, "% remaining")
 
     @patch("hitch.main.caches.Codex")
-    def test_usage_page_hides_rate_limits_on_unexpected_exception(
+    def test_profile_usage_hides_rate_limits_on_unexpected_exception(
         self, mock_codex: MagicMock
     ) -> None:
         """Non-Codex exceptions (pydantic ValidationError on a malformed
@@ -525,7 +525,7 @@ class SettingsPageRenderTests(TestCase):
             patch("hitch.main.caches._start_models_refresh_thread"),
             patch("hitch.main.caches._start_rate_limits_refresh_thread"),
         ):
-            response = self.client.get(reverse("usage"))
+            response = self.client.get(reverse("profile"))
 
         self.assertEqual(response.status_code, 200)
         self.assertContains(response, 'aria-labelledby="quota-title"')
@@ -534,7 +534,7 @@ class SettingsPageRenderTests(TestCase):
         self.assertNotContains(response, "% remaining")
 
     @patch("hitch.main.caches.Codex")
-    def test_usage_page_hides_rate_limits_when_both_windows_empty(
+    def test_profile_usage_hides_rate_limits_when_both_windows_empty(
         self, mock_codex: MagicMock
     ) -> None:
         """An account that has no metered usage at all returns a snapshot
@@ -552,7 +552,7 @@ class SettingsPageRenderTests(TestCase):
             patch("hitch.main.caches._start_models_refresh_thread"),
             patch("hitch.main.caches._start_rate_limits_refresh_thread"),
         ):
-            response = self.client.get(reverse("usage"))
+            response = self.client.get(reverse("profile"))
 
         self.assertEqual(response.status_code, 200)
         self.assertContains(response, 'aria-labelledby="quota-title"')
