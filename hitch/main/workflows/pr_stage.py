@@ -1,10 +1,12 @@
 """Cached session-stage persistence helpers."""
 
 from hitch.main.models import SessionMetadata
+from hitch.main.runtime.api import operation
 from hitch.main.runtime.db import run_ignoring_database_locks
 from hitch.main.sessions import session_stage
 
 
+@operation("sessions/stage")
 def _update_cached_stage(
     session_id: str, stage: session_stage.SessionStage, source_mtime_ns: int
 ) -> None:

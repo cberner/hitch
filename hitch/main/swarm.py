@@ -7,6 +7,7 @@ from django.db import transaction
 from django.db.models import Exists, F, OuterRef, Q, QuerySet
 
 from hitch.main.models import CodexInstance, SessionMetadata, SwarmBoard, SwarmMessage, SwarmSubscription, current_host
+from hitch.main.runtime.api import operation
 
 
 class SwarmError(ValueError):
@@ -85,6 +86,7 @@ def _read(board: SwarmBoard, args: dict[str, Any], subscriber: SessionMetadata |
     }
 
 
+@operation("swarm/boards")
 @transaction.atomic
 def message_board(thread_id: str, args: dict[str, Any]) -> dict[str, Any]:
     caller = _caller(thread_id)
@@ -125,6 +127,7 @@ def message_board(thread_id: str, args: dict[str, Any]) -> dict[str, Any]:
     return _post(board, caller, args)
 
 
+@operation("swarm/messages")
 @transaction.atomic
 def dm(thread_id: str, args: dict[str, Any]) -> dict[str, Any]:
     caller = _caller(thread_id)

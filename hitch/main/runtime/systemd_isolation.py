@@ -22,6 +22,7 @@ from django.conf import settings
 
 from hitch.main.models import CodexInstance, GlobalSettings
 from hitch.main.runtime import codex_pool
+from hitch.main.runtime.api import operation
 
 logger = logging.getLogger(__name__)
 
@@ -240,6 +241,7 @@ def _stderr_log_path(stderr_capture: BinaryIO) -> str | None:
 def _worker_slice() -> str:
     return str(getattr(settings, "CODEX_WORKER_SLICE", "") or "").strip()
 
+@operation("settings/memory")
 def saved_worker_memory_max() -> str:
     return (
         GlobalSettings.objects.filter(pk=GlobalSettings.SINGLETON_PK)

@@ -3,6 +3,7 @@
 from django.db.models import Exists, IntegerField, OuterRef, Q, QuerySet, Subquery
 
 from hitch.main.models import CodexInstance, SessionMetadata, SessionPullRequest
+from hitch.main.runtime.api import operation
 
 
 def _ready_pr() -> Subquery:
@@ -17,6 +18,17 @@ def _ready_pr() -> Subquery:
     )
 
 
+@operation("sessions/set-status")
+def replace(thread_id: str, bullets: list[str]) -> bool:
+    cleaned = [item.strip() for item in bullets]
+    if "" in cleaned:
+        raise ValueError("Status bullets must be nonempty.")
+    return bool(SessionMetadata.objects.filter(thread_id=thread_id, codex_archived=False).update(
+        status_bullets=cleaned,
+    ))
+
+
+@operation("sessions/status")
 def for_thread(thread_id: str) -> list[str]:
     row = SessionMetadata.objects.filter(thread_id=thread_id).annotate(ready_pr=_ready_pr()).values_list(
         "status_bullets", "ready_pr",

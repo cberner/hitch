@@ -14,7 +14,8 @@ from openai_codex.errors import CodexError
 from openai_codex.generated.v2_all import GetAccountRateLimitsResponse
 
 from hitch.main.models import CodexInstance, SessionMetadata, current_host
-from hitch.main.runtime import rate_limit, server_lifecycle
+from hitch.main.runtime import rate_limit, server_lifecycle, shared
+from hitch.main.runtime.api import operation
 from hitch.main.sessions import lifecycle
 
 logger = logging.getLogger(__name__)
@@ -69,9 +70,7 @@ def _remaining(snapshot: dict[str, Any]) -> dict[str, int]:
 def set_watch(thread_id: str, snapshot: dict[str, Any] | None) -> None:
     state = None if snapshot is None else {"id": uuid.uuid4().hex, "remaining": _remaining(snapshot)}
     with lifecycle.hold(thread_id) as acquired:
-        if not acquired or not SessionMetadata.objects.filter(
-            thread_id=thread_id, codex_archived=False,
-        ).update(quota_watch=state):
+        if not acquired or not _subscribe(thread_id, state):
             raise QuotaError("Quota watches require a local, unarchived session.")
 
 
@@ -87,10 +86,7 @@ def _loop() -> None:
 
 
 def poll() -> None:
-    running = CodexInstance.objects.filter(status=CodexInstance.STATUS_RUNNING, interrupt_requested_at=None)
-    watchers = list(SessionMetadata.objects.filter(
-        thread_id__in=running.values("thread_id"), codex_archived=False, quota_watch__isnull=False,
-    ).only("thread_id", "quota_watch"))
+    watchers = _watchers()
     if not watchers or not rate_limit.claim(f"quota-watch:{current_host()}", min_interval=_INTERVAL):
         return
     try:
@@ -117,14 +113,13 @@ def _observe(
     from hitch.main.runtime import codex_pool
 
     # A subscription can be replaced or cancelled during the shared backend read.
-    subscription = SessionMetadata.objects.filter(pk=session.pk, codex_archived=False, quota_watch=state)
     worker = codex_pool.latest_active_for_thread(session.thread_id)
     if not worker or worker.status != CodexInstance.STATUS_RUNNING or worker.interrupt_requested_at:
         return
 
     previous = state["remaining"]
     if pending := state.get("pending"):
-        target = CodexInstance.objects.filter(pk=pending["worker"], thread_id=session.thread_id).first()
+        target = shared.find(pending["worker"], session.thread_id)
         if target:
             delivered = codex_pool.swarm_steer_status(target, pending["id"])
             if delivered is None:
@@ -140,13 +135,13 @@ def _observe(
             "id": state["id"], "remaining": previous,
             "pending": {"id": notice_id, "worker": worker.pk, "remaining": remaining},
         }
-        if subscription.update(quota_watch=queued):
+        if _advance(session.pk, state, queued):
             codex_pool.steer_instance(
                 worker.pk, expected_thread_id=session.thread_id, swarm_id=notice_id,
                 prompt=_notice(previous, remaining, snapshot),
             )
     else:
-        subscription.update(quota_watch={"id": state["id"], "remaining": remaining})
+        _advance(session.pk, state, {"id": state["id"], "remaining": remaining})
 
 
 def _notice(previous: dict[str, int], remaining: dict[str, int], snapshot: dict[str, Any] | None) -> str:
@@ -162,3 +157,23 @@ def _notice(previous: dict[str, int], remaining: dict[str, int], snapshot: dict[
         elif name in previous:
             parts.append(f"{name} unknown")
     return f"[Hitch quota] {', '.join(parts)} at {snapshot['fetched_at']}. Stop at the user's quota threshold."
+
+
+@operation("quota/watchers")
+def _watchers() -> list[SessionMetadata]:
+    running = CodexInstance.objects.filter(status=CodexInstance.STATUS_RUNNING, interrupt_requested_at=None)
+    return list(SessionMetadata.objects.filter(
+        thread_id__in=running.values("thread_id"), codex_archived=False, quota_watch__isnull=False,
+    ).only("thread_id", "quota_watch"))
+
+
+@operation("quota/subscribe")
+def _subscribe(thread_id: str, state: dict[str, Any] | None) -> int:
+    return SessionMetadata.objects.filter(thread_id=thread_id, codex_archived=False).update(quota_watch=state)
+
+
+@operation("quota/advance")
+def _advance(session_id: int, previous: dict[str, Any], state: dict[str, Any]) -> int:
+    return SessionMetadata.objects.filter(pk=session_id, codex_archived=False, quota_watch=previous).update(
+        quota_watch=state,
+    )

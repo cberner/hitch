@@ -19,7 +19,8 @@ from hitch.main.models import (
     Project,
     RecentPrompt,
 )
-from hitch.main.runtime import codex_pool, reconciliation
+from hitch.main.runtime import codex_pool, reconciliation, shared
+from hitch.main.runtime.api import operation
 from hitch.main.runtime.input_images import (
     _limit_input_image_uploads,
 )
@@ -235,7 +236,7 @@ def _render_new_session_page(request: HttpRequest) -> HttpResponse:
         current_settings,
     )
     cookie_updates = resolved_settings.cookie_updates
-    projects = list(Project.objects.all())
+    projects = shared.projects()
     current_project = _selected_project_for_settings(current_settings, projects)
     bare_repo_requested = request.GET.get("project") == _BARE_REPO_PROJECT_VALUE
     prefill_bare_repo_cwd = ""
@@ -272,9 +273,7 @@ def _render_new_session_page(request: HttpRequest) -> HttpResponse:
         {
             "login_url": reverse("login"),
             "register_url": reverse("register"),
-            "recent_prompts": list(
-                RecentPrompt.objects.order_by("-pk").values("prompt", "project_id")
-            ),
+            "recent_prompts": _recent_prompts(),
             **settings_context,
             **new_session_context,
         },
@@ -322,7 +321,7 @@ def _post_new_session(request: HttpRequest) -> HttpResponse:
     prompt = intent.prompt
     plan_mode = intent.plan_mode
     has_input_images = common._has_input_image_uploads(request)
-    projects = list(Project.objects.all())
+    projects = shared.projects()
     target, target_error = _posted_new_session_target(request, projects)
     if target_error is not None or target is None:
         return HttpResponseBadRequest(target_error or "invalid project")
@@ -470,3 +469,8 @@ def new_session(request: HttpRequest) -> HttpResponse:
     if request.method == "GET":
         return _render_new_session_page(request)
     return _post_new_session(request)
+
+
+@operation("prompts/recent")
+def _recent_prompts() -> list[dict[str, Any]]:
+    return [dict(row) for row in RecentPrompt.objects.order_by("-pk").values("prompt", "project_id")]

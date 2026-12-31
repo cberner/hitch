@@ -19,10 +19,9 @@ from openai_codex.errors import InvalidRequestError
 
 from hitch.main import caches, repos
 from hitch.main.models import (
-    Project,
     SessionMetadata,
 )
-from hitch.main.runtime import app_server_pool, codex_pool, reconciliation
+from hitch.main.runtime import app_server_pool, codex_pool, reconciliation, shared
 from hitch.main.runtime.db import run_ignoring_database_locks
 from hitch.main.runtime.input_images import (
     _limit_input_image_uploads,
@@ -437,7 +436,7 @@ def send_message(request: HttpRequest, session_id: str) -> HttpResponse:
             ):
                 session_project = metadata.project
             else:
-                session_project = common._project_for_cwd(cwd, list(Project.objects.all()))
+                session_project = common._project_for_cwd(cwd, shared.projects())
         developer_instructions = (
             previous_instance.developer_instructions
             if previous_instance is not None

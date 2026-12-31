@@ -13,9 +13,8 @@ from openai_codex import Codex
 from openai_codex.errors import InvalidRequestError
 
 from hitch.main import swarm
-from hitch.main.models import SessionMetadata
 from hitch.main.runtime import quota_watch, session_tool
-from hitch.main.sessions import session_index
+from hitch.main.sessions import agent_status, session_index
 from hitch.main.sessions.agent_tasks import PR_AGENT_KINDS, PR_PUBLISH_AGENT_KIND, PR_WATCH_AGENT_KIND
 from hitch.main.workflows import pr_tracking, pr_watch
 from hitch.main.workflows.gh_observations import _pr_handoff_from_github_url
@@ -168,9 +167,7 @@ def _handle_status(arguments: dict[str, Any], context: ToolContext) -> str:
         not isinstance(item, str) or not item.strip() for item in bullets
     ):
         raise HitchToolError("Supply only bullets, a list of nonempty strings. Use [] to clear.")
-    if not SessionMetadata.objects.filter(thread_id=context.thread_id, codex_archived=False).update(
-        status_bullets=[item.strip() for item in bullets],
-    ):
+    if not agent_status.replace(context.thread_id, bullets):
         raise HitchToolError("Current session is archived or unavailable.")
     return "Status updated." if bullets else "Status cleared."
 

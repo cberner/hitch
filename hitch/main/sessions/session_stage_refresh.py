@@ -14,6 +14,7 @@ from hitch.main.models import (
     UserInputRequest,
     current_host,
 )
+from hitch.main.runtime.api import operation
 from hitch.main.runtime.rollout_state import (
     _rollout_file_state_from_value,
 )
@@ -97,6 +98,7 @@ def _pr_number_from_snapshot(snapshot: Mapping[str, Any] | None) -> int | None:
     return None
 
 
+@operation("sessions/awaiting-input")
 def _thread_ids_awaiting_input(thread_ids: Iterable[str]) -> set[str]:
     ids = unique_nonempty(thread_ids)
     if not ids:
@@ -124,6 +126,7 @@ def _thread_ids_awaiting_input(thread_ids: Iterable[str]) -> set[str]:
     return waiting_thread_ids
 
 
+@operation("sessions/active-workers")
 def _active_instances_by_thread_id(
     thread_ids: Iterable[str],
 ) -> dict[str, CodexInstance]:

@@ -21,6 +21,7 @@ from hitch.main.models import (
     CodexInstance,
 )
 from hitch.main.runtime import codex_events, codex_pool, rollout
+from hitch.main.runtime.api import operation
 from hitch.main.runtime.turn_errors import is_model_connection_failure
 from hitch.main.sessions import session_index
 from hitch.main.sessions.agent_tasks import PR_WATCH_AGENT_KIND, initial_message_id
@@ -293,6 +294,7 @@ def _pending_user_timestamp(active: CodexInstance | None) -> int:
     return int(active.started_at.timestamp())
 
 
+@operation("sessions/latest-failure")
 def _latest_user_turn_failure(session_id: str) -> dict[str, Any] | None:
     """Return display data when the latest user-turn lifecycle event is a failure."""
     latest = (

@@ -48,7 +48,9 @@ from openai_codex.generated.v2_all import (
 )
 
 from hitch.main import checkouts
-from hitch.main.models import ApprovalRequest, CodexInstance, UserInputRequest
+from hitch.main.models import ApprovalRequest, CodexInstance, UserInputRequest, current_host
+from hitch.main.runtime import shared
+from hitch.main.runtime.api import operation
 from hitch.main.runtime.codex_tools import registered_dynamic_tool_specs
 from hitch.main.runtime.instruction_baseline import configured_developer_instructions, recorded_developer_instructions
 from hitch.main.sessions import session_index
@@ -431,12 +433,14 @@ def _reap_tracked_worker_process(
     return True
 
 
+@operation("workers/latest")
 def latest_for_thread(thread_id: str) -> CodexInstance | None:
     return (
         CodexInstance.objects.filter(thread_id=thread_id).order_by("-started_at").first()
     )
 
 
+@operation("workers/latest-active")
 def latest_active_for_thread(thread_id: str) -> CodexInstance | None:
     """Return the most recent active CodexInstance for ``thread_id``, or None.
 
@@ -456,6 +460,7 @@ def latest_active_for_thread(thread_id: str) -> CodexInstance | None:
     )
 
 
+@operation("workers/latest-id")
 def latest_id_for_thread(thread_id: str) -> int | None:
     """Return the highest ``CodexInstance.pk`` for ``thread_id``, or ``None``.
 
@@ -515,7 +520,7 @@ def interrupt_instance(
     could not be signaled.
     """
     try:
-        instance = CodexInstance.objects.get(pk=instance_id)
+        instance = shared.worker(instance_id)
     except CodexInstance.DoesNotExist:
         return None
     if instance.thread_id != expected_thread_id:
@@ -548,7 +553,7 @@ def steer_instance(
     the currently running turn id as the expected turn id.
     """
     try:
-        instance = CodexInstance.objects.get(pk=instance_id)
+        instance = shared.worker(instance_id)
     except CodexInstance.DoesNotExist:
         return None
     if instance.thread_id != expected_thread_id:
@@ -594,7 +599,7 @@ def update_instance_model(
         )
         if applied is not None:
             return applied
-        instance.refresh_from_db()
+        shared.refresh(instance)
         if not instance.is_active or time.monotonic() >= deadline:
             return False
         time.sleep(_STEER_ACK_POLL_SECONDS)
@@ -669,7 +674,7 @@ def _await_steer_ack(
         delivered = _read_steer_ack(control_path, steer_id)
         if delivered is not None:
             return instance if delivered else None
-        instance.refresh_from_db()
+        shared.refresh(instance)
         if not instance.is_active:
             # The final drain can acknowledge between our read and the status change.
             if _read_steer_ack(control_path, steer_id):
@@ -829,10 +834,8 @@ def _interrupt_instance(
             # still alive but we could not signal it. Don't lie that
             # we stopped the turn.
             return None
-        CodexInstance.objects.filter(pk=instance.pk).update(
-            interrupt_requested_at=timezone.now()
-        )
-        instance.refresh_from_db()
+        _record_interrupt(instance.pk)
+        shared.refresh(instance)
         return instance
 
     # Second click on a still-active row: the polite interrupt didn't
@@ -857,18 +860,11 @@ def _mark_failed(instance: CodexInstance, error: str) -> CodexInstance | None:
     read and this call is preserved — preventing a stop click from
     retroactively rewriting a completed turn as failed.
     """
-    updated = CodexInstance.objects.filter(
-        pk=instance.pk,
-        status__in=CodexInstance.ACTIVE_STATUSES,
-    ).update(
-        status=CodexInstance.STATUS_FAILED,
-        ended_at=timezone.now(),
-        error=error,
-    )
+    updated = shared.finish(instance.pk, "failed", timezone.now(), error)
     if updated == 0:
         return None
     _resolve_dangling_requests(instance.pk)
-    instance.refresh_from_db()
+    shared.refresh(instance)
     _record_session_activity(instance)
     return instance
 
@@ -888,6 +884,7 @@ def _record_session_activity(
         )
 
 
+@operation("workers/cancel-requests")
 def resolve_dangling_requests_for_instance(instance_pk: int) -> None:
     """Close out approval/input rows a dead app-server left pending.
 
@@ -900,11 +897,13 @@ def resolve_dangling_requests_for_instance(instance_pk: int) -> None:
     pending prompt.
     """
     now = timezone.now()
-    ApprovalRequest.objects.filter(instance_id=instance_pk, decision="").update(
+    ApprovalRequest.objects.filter(instance__host_id=current_host(), instance_id=instance_pk, decision="").update(
         decision=ApprovalRequest.DECISION_CANCEL,
         decided_at=now,
     )
-    UserInputRequest.objects.filter(instance_id=instance_pk, response__isnull=True).update(
+    UserInputRequest.objects.filter(
+        instance__host_id=current_host(), instance_id=instance_pk, response__isnull=True,
+    ).update(
         response={"answers": {}},
         responded_at=now,
     )
@@ -1104,7 +1103,7 @@ def cleanup_input_images_for(instance: CodexInstance) -> None:
     therefore not a cleanup boundary; callers should invoke this only when the
     session/thread no longer needs those local-image references.
     """
-    current = CodexInstance.objects.filter(pk=instance.pk).first()
+    current = shared.find(instance.pk)
     if current is None:
         return
     image_paths = _merged_input_image_paths(
@@ -1135,38 +1134,14 @@ def cleanup_input_images_for(instance: CodexInstance) -> None:
     # Recompute the ledger from the locked row (unlinks happen above, outside the
     # lock) so a steer image added concurrently isn't clobbered. Mirrors the
     # locked read-modify-write in ``_remove_input_attachment_paths``.
-    with transaction.atomic():
-        current = CodexInstance.objects.select_for_update().get(pk=instance.pk)
-        new_attachment = [
-            stored
-            for stored in _normalized_input_image_paths(current.input_attachment_paths)
-            if stored not in candidate_paths
-        ]
-        for retained in retained_paths:
-            if retained not in new_attachment:
-                new_attachment.append(retained)
-        new_image = [
-            stored
-            for stored in _normalized_input_image_paths(current.input_image_paths)
-            if stored not in candidate_paths
-        ]
-        current.input_image_paths = new_image
-        current.input_attachment_paths = new_attachment
-        current.input_attachment_cleanup_requested = bool(new_attachment)
-        current.save(
-            update_fields=[
-                "input_image_paths",
-                "input_attachment_paths",
-                "input_attachment_cleanup_requested",
-            ]
-        )
+    new_image, new_attachment = _cleanup_paths(instance.pk, candidate_paths, retained_paths)
     instance.input_image_paths = new_image
     instance.input_attachment_paths = new_attachment
     instance.input_attachment_cleanup_requested = bool(new_attachment)
 
 
 def cleanup_requested_input_images_for(instance: CodexInstance) -> None:
-    current = CodexInstance.objects.filter(pk=instance.pk).first()
+    current = shared.find(instance.pk)
     if current is None or not current.input_attachment_cleanup_requested:
         return
     cleanup_input_images_for(current)
@@ -1202,9 +1177,7 @@ def discard_input_attachment_paths(
     if removed_paths:
         _remove_input_attachment_paths(instance, removed_paths)
     if failed_paths:
-        CodexInstance.objects.filter(pk=instance.pk).update(
-            input_attachment_cleanup_requested=True
-        )
+        _request_cleanup(instance.pk)
         instance.input_attachment_cleanup_requested = True
 
 
@@ -1217,13 +1190,7 @@ def retry_failed_input_image_cleanups() -> int:
     ``input_attachment_paths`` for this retry path.
     """
     retried = 0
-    instances = CodexInstance.objects.filter(
-        status__in=(
-            CodexInstance.STATUS_COMPLETED,
-            CodexInstance.STATUS_FAILED,
-        ),
-        input_attachment_cleanup_requested=True,
-    ).exclude(input_attachment_paths=[])
+    instances = _cleanup_candidates()
     for instance in instances:
         cleanup_input_images_for(instance)
         retried += 1
@@ -1547,6 +1514,7 @@ def _merged_input_image_paths(*path_lists: Any) -> list[str]:
     return merged
 
 
+@operation("attachments/count")
 def _input_attachment_count_for_thread(
     thread_id: str, *, exclude_instance_id: int | None = None
 ) -> int:
@@ -1565,24 +1533,7 @@ def _add_input_attachment_paths(
     image_paths = _normalized_input_image_paths(input_image_paths)
     if not image_paths:
         return
-    with transaction.atomic():
-        current = CodexInstance.objects.select_for_update().get(pk=instance.pk)
-        merged = _merged_input_image_paths(current.input_attachment_paths, image_paths)
-        if len(merged) > _MAX_INPUT_ATTACHMENT_PATHS_PER_INSTANCE:
-            raise InputAttachmentLimitExceededError(
-                "too many image attachments are queued for this turn"
-            )
-        thread_total = _input_attachment_count_for_thread(
-            current.thread_id,
-            exclude_instance_id=current.pk,
-        ) + len(merged)
-        if thread_total > _MAX_INPUT_ATTACHMENT_PATHS_PER_THREAD:
-            raise InputAttachmentLimitExceededError(
-                "too many image attachments are retained for this session"
-            )
-        if merged != _normalized_input_image_paths(current.input_attachment_paths):
-            current.input_attachment_paths = merged
-            current.save(update_fields=["input_attachment_paths"])
+    merged = _attach_paths(instance.pk, image_paths)
     instance.input_attachment_paths = merged
 
 
@@ -1592,15 +1543,7 @@ def _remove_input_attachment_paths(
     image_paths = set(_normalized_input_image_paths(input_image_paths))
     if not image_paths:
         return
-    with transaction.atomic():
-        current = CodexInstance.objects.select_for_update().get(pk=instance.pk)
-        remaining = [
-            path
-            for path in _normalized_input_image_paths(current.input_attachment_paths)
-            if path not in image_paths
-        ]
-        current.input_attachment_paths = remaining
-        current.save(update_fields=["input_attachment_paths"])
+    remaining = _remove_paths(instance.pk, image_paths)
     instance.input_attachment_paths = remaining
 
 
@@ -1611,7 +1554,7 @@ def _track_steer_input_attachments(
     if not image_paths:
         return True
     _add_input_attachment_paths(instance, image_paths)
-    instance.refresh_from_db(fields=["status"])
+    shared.refresh(instance)
     if instance.is_active:
         return True
     _remove_input_attachment_paths(instance, image_paths)
@@ -1653,38 +1596,19 @@ def _spawn_worker(
             "too many image attachments are retained for this session"
         )
 
-    with checkouts.hold(cwd, require_exists=True), transaction.atomic():
-        instance = CodexInstance.objects.create(
-            thread_id=thread_id,
-            cwd=cwd,
-            prompt=prompt,
-            input_image_paths=normalized_input_image_paths,
-            input_attachment_paths=normalized_input_image_paths,
-            developer_instructions=developer_instructions or "",
-            hitch_extra_instructions=hitch_extra_instructions,
-            enable_memories=enable_memories,
-            model=(stored_model if stored_model is not None else model) or "",
+    with checkouts.hold(cwd, require_exists=True):
+        instance = shared.start(
+            thread_id=thread_id, cwd=cwd, prompt=prompt, image_paths=normalized_input_image_paths,
+            developer_instructions=developer_instructions or "", hitch_extra_instructions=hitch_extra_instructions,
+            enable_memories=enable_memories, model=(stored_model if stored_model is not None else model) or "",
             reasoning_effort=(
-                stored_reasoning_effort
-                if stored_reasoning_effort is not None
-                else reasoning_effort
-            )
-            or "",
-            sandbox_policy=sandbox_policy or "",
-            approval_mode=approval_mode or "",
-            approval_mode_live_editable=(
-                approval_mode in CodexInstance.LIVE_EDITABLE_APPROVAL_MODES
-            ),
+                stored_reasoning_effort if stored_reasoning_effort is not None else reasoning_effort
+            ) or "",
+            sandbox_policy=sandbox_policy or "", approval_mode=approval_mode or "",
             web_search_mode=web_search_mode or "",
-            plan_mode=plan_mode,
-            events_path="",
-            status=CodexInstance.STATUS_STARTING,
-            pid=0,
-            agent_kind=agent_kind,
-            user_message_index=user_message_index,
+            plan_mode=plan_mode, agent_kind=agent_kind, user_message_index=user_message_index,
+            events_dir=str(target_dir),
         )
-        instance.events_path = str(target_dir / f"{instance.pk}.jsonl")
-        instance.save(update_fields=["events_path"])
 
     # A submitted prompt is session activity even if the detached worker is
     # killed before its own completion hook can run.
@@ -1716,7 +1640,7 @@ def _spawn_worker(
         instance.status = CodexInstance.STATUS_FAILED
         instance.ended_at = timezone.now()
         instance.error = f"failed to launch worker process: {exc!r}"
-        instance.save(update_fields=["status", "ended_at", "error"])
+        shared.finish(instance.pk, "failed", instance.ended_at, instance.error)
         _record_session_activity(instance)
         cleanup_input_images_for(instance)
         raise
@@ -1727,10 +1651,10 @@ def _spawn_worker(
     if launch_pid > 0:
         # The worker also claims its own PID. A late parent must not overwrite it.
         try:
-            if CodexInstance.objects.filter(pk=instance.pk, pid=0).update(pid=launch_pid):
+            if shared.launch(instance.pk, launch_pid):
                 instance.pid = launch_pid
             else:
-                instance.refresh_from_db(fields=["pid"])
+                shared.refresh(instance)
         except Exception:
             logger.exception("Failed to record initial PID for launched worker %s", instance.pk)
     launch_proc = getattr(launch, "proc", None)
@@ -1789,9 +1713,7 @@ def _launch_worker_process(
         assert worker_log is not None
         # Stop and reconciliation need the unit as soon as the child claims its PID.
         scope_unit = _scope_unit_for_instance(instance_id)
-        if not CodexInstance.objects.filter(pk=instance_id, status=CodexInstance.STATUS_STARTING).update(
-            systemd_scope_unit=scope_unit,
-        ):
+        if not shared.scope(instance_id, scope_unit):
             raise RuntimeError(f"Worker {instance_id} is no longer starting")
         return systemd_isolation._launch_systemd_worker(
             systemd_run=systemd_run,
@@ -2242,3 +2164,94 @@ def _popen_detached(
 # module for the path/config helpers, so they need its namespace to be
 # fully initialized.
 from hitch.main.runtime import app_server_pool, reconciliation, systemd_isolation  # noqa: E402
+
+
+@operation("workers/interrupt")
+def _record_interrupt(instance_id: int) -> None:
+    CodexInstance.objects.filter(pk=instance_id).update(interrupt_requested_at=timezone.now())
+
+
+@operation("attachments/cleanup")
+def _cleanup_paths(
+    instance_id: int, candidate_paths: set[str], retained_paths: list[str],
+) -> tuple[list[str], list[str]]:
+    with transaction.atomic():
+        current = CodexInstance.objects.select_for_update().get(pk=instance_id)
+        new_attachment = [
+            stored
+            for stored in _normalized_input_image_paths(current.input_attachment_paths)
+            if stored not in candidate_paths
+        ]
+        for retained in retained_paths:
+            if retained not in new_attachment:
+                new_attachment.append(retained)
+        new_image = [
+            stored
+            for stored in _normalized_input_image_paths(current.input_image_paths)
+            if stored not in candidate_paths
+        ]
+        current.input_image_paths = new_image
+        current.input_attachment_paths = new_attachment
+        current.input_attachment_cleanup_requested = bool(new_attachment)
+        current.save(
+            update_fields=[
+                "input_image_paths",
+                "input_attachment_paths",
+                "input_attachment_cleanup_requested",
+            ]
+        )
+    return new_image, new_attachment
+
+
+@operation("attachments/attach")
+def _attach_paths(instance_id: int, image_paths: list[str]) -> list[str]:
+    with transaction.atomic():
+        current = CodexInstance.objects.select_for_update().get(pk=instance_id)
+        merged = _merged_input_image_paths(current.input_attachment_paths, image_paths)
+        if len(merged) > _MAX_INPUT_ATTACHMENT_PATHS_PER_INSTANCE:
+            raise InputAttachmentLimitExceededError(
+                "too many image attachments are queued for this turn"
+            )
+        thread_total = _input_attachment_count_for_thread(
+            current.thread_id,
+            exclude_instance_id=current.pk,
+        ) + len(merged)
+        if thread_total > _MAX_INPUT_ATTACHMENT_PATHS_PER_THREAD:
+            raise InputAttachmentLimitExceededError(
+                "too many image attachments are retained for this session"
+            )
+        if merged != _normalized_input_image_paths(current.input_attachment_paths):
+            current.input_attachment_paths = merged
+            current.save(update_fields=["input_attachment_paths"])
+    return merged
+
+
+@operation("attachments/remove")
+def _remove_paths(instance_id: int, image_paths: set[str]) -> list[str]:
+    with transaction.atomic():
+        current = CodexInstance.objects.select_for_update().get(pk=instance_id)
+        remaining = [
+            path
+            for path in _normalized_input_image_paths(current.input_attachment_paths)
+            if path not in image_paths
+        ]
+        current.input_attachment_paths = remaining
+        current.save(update_fields=["input_attachment_paths"])
+    return remaining
+
+
+@operation("attachments/request-cleanup")
+def _request_cleanup(instance_id: int) -> None:
+    CodexInstance.objects.filter(pk=instance_id).update(input_attachment_cleanup_requested=True)
+
+
+@operation("attachments/pending")
+def _cleanup_candidates() -> list[CodexInstance]:
+    instances = CodexInstance.objects.filter(
+        status__in=(
+            CodexInstance.STATUS_COMPLETED,
+            CodexInstance.STATUS_FAILED,
+        ),
+        input_attachment_cleanup_requested=True,
+    ).exclude(input_attachment_paths=[])
+    return list(instances)

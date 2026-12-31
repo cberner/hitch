@@ -1,13 +1,13 @@
 """Publish local session snapshots even when all browsers use a different daemon."""
 
 import threading
-from itertools import batched
 
 from django.apps import apps
 from openai_codex import Codex
 
-from hitch.main.models import Project, SessionMetadata
-from hitch.main.runtime import app_server_pool, server_lifecycle
+from hitch.main.models import SessionMetadata
+from hitch.main.runtime import app_server_pool, server_lifecycle, shared
+from hitch.main.runtime.api import operation
 from hitch.main.sessions import session_index, token_usage
 from hitch.main.sessions.session_metadata_display import _session_row_for_metadata
 from hitch.main.sessions.session_stage_refresh import _attach_session_stage_context
@@ -35,17 +35,28 @@ def _refresh_index() -> None:
         with app_server_pool.borrow_codex(Codex, enable_memories=False) as codex:
             complete = session_index.is_complete(archived=False) and session_index.is_complete(archived=True)
             session_index.refresh_from_codex(
-                codex, projects=list(Project.objects.all()), include_active=active,
+                codex, projects=shared.projects(), include_active=active,
                 include_archived=archived, max_pages=1 if complete else None,
             )
 
 
 def _publish_snapshots() -> None:
-    rows = SessionMetadata.objects.exclude(codex_updated_at=None)
-    token_usage._schedule_usage_token_refresh(list(rows.only(
-        "thread_id", "host_id", "codex_path", "usage_last_checked_at",
-    )))
-
-    sessions = rows.exclude(codex_thread_source="subagent", promoted=False).select_related("project")
-    for batch in batched(sessions.iterator(chunk_size=100), 100, strict=False):
+    token_usage._schedule_usage_token_refresh(_usage_candidates())
+    after = 0
+    while batch := _stage_candidates(after):
+        after = batch[-1].pk
         _attach_session_stage_context([_session_row_for_metadata(row) for row in batch])
+
+
+@operation("index/usage-candidates")
+def _usage_candidates() -> list[SessionMetadata]:
+    return list(SessionMetadata.objects.exclude(codex_updated_at=None).only(
+        "thread_id", "host_id", "codex_path", "usage_last_checked_at",
+    ))
+
+
+@operation("index/stage-candidates")
+def _stage_candidates(after: int) -> list[SessionMetadata]:
+    return list(SessionMetadata.objects.filter(pk__gt=after).exclude(codex_updated_at=None).exclude(
+        codex_thread_source="subagent", promoted=False,
+    ).select_related("project").prefetch_related("project__checkouts").order_by("pk")[:100])

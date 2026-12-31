@@ -6,6 +6,7 @@ from typing import Any, NamedTuple
 
 from hitch.main.models import CodexInstance, SessionMetadata, SessionPullRequest
 from hitch.main.runtime import codex_pool, rollout
+from hitch.main.runtime.api import operation
 from hitch.main.runtime.rollout_state import _rollout_path_for
 from hitch.main.runtime.sdk_values import string_value
 from hitch.main.workflows import pr_tracking
@@ -124,6 +125,7 @@ def _count_user_entries(entries: list[dict[str, Any]]) -> int:
     return count
 
 
+@operation("sessions/auto-pr")
 def _auto_pr_enabled_for_session(session_id: str) -> bool:
     return SessionMetadata.objects.filter(
         thread_id=session_id, auto_pr_enabled=True

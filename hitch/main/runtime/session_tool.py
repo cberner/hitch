@@ -10,6 +10,7 @@ from hitch.main import diffs, swarm
 from hitch.main.git_support import GitCommandError
 from hitch.main.models import SessionMetadata, current_host
 from hitch.main.runtime import daemon_client, rollout
+from hitch.main.runtime.api import caller_host, operation
 
 
 class SessionError(ValueError):
@@ -100,17 +101,9 @@ def _visible_sessions(host: str, thread_id: str) -> QuerySet[SessionMetadata]:
 
 def inspect_session(thread_id: str, args: dict[str, Any]) -> dict[str, Any]:
     _validate(args)
-    sessions = _visible_sessions(current_host(), thread_id)
     if args["action"] == "list":
-        total = sessions.count()
-        start = _start(args, total)
-        end = start + min(100, args.get("limit", 100))
-        return {
-            "current_session_id": thread_id,
-            "sessions": [_summary(row) for row in sessions.order_by("-codex_updated_at", "-pk")[start:end]],
-            "total": total, "next": {"offset": end} if end < total else None,
-        }
-    target = sessions.filter(thread_id=args.get("session_id", thread_id)).first()
+        return _list_sessions(thread_id, args)
+    target = _target(thread_id, args.get("session_id", thread_id))
     if target is None:
         raise SessionError("Session not found in this project.")
     if target.host_id == current_host():
@@ -148,8 +141,7 @@ def owner_request(host: str, body: bytes, *, route: bool = False) -> bytes:
         if not isinstance(args, dict) or args.get("action") not in ("read", "get_worktree"):
             raise SessionError("Invalid session action.")
         _validate(args)
-        sessions = _visible_sessions(host, request["caller"])
-        target = sessions.filter(thread_id=args.get("session_id", "")).first()
+        target = _routed_target(host, request["caller"], args.get("session_id", ""))
         if target is None:
             raise SessionError("Session unavailable.")
         if target.host_id == current_host():
@@ -161,3 +153,30 @@ def owner_request(host: str, body: bytes, *, route: bool = False) -> bytes:
         raise SessionError("Session owner changed.")
     except (SessionError, json.JSONDecodeError, UnicodeDecodeError) as exc:
         return json.dumps({"error": str(exc)}).encode()
+
+
+@operation("sessions/list")
+def _list_sessions(thread_id: str, args: dict[str, Any]) -> dict[str, Any]:
+    _validate(args)
+    sessions = _visible_sessions(current_host(), thread_id)
+    total = sessions.count()
+    start = _start(args, total)
+    end = start + min(100, args.get("limit", 100))
+    return {
+        "current_session_id": thread_id,
+        "sessions": [_summary(row) for row in sessions.order_by("-codex_updated_at", "-pk")[start:end]],
+        "total": total, "next": {"offset": end} if end < total else None,
+    }
+
+
+@operation("sessions/resolve")
+def _target(thread_id: str, target: str) -> SessionMetadata | None:
+    return _visible_sessions(current_host(), thread_id).filter(thread_id=target).first()
+
+
+@operation("sessions/verify-owner")
+def _routed_target(host: str, thread_id: str, target: str) -> SessionMetadata | None:
+    sessions = _visible_sessions(host, thread_id)
+    if caller_host.get() is not None:
+        sessions = sessions.filter(host_id=current_host())
+    return sessions.filter(thread_id=target).first()

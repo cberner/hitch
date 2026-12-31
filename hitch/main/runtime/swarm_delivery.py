@@ -4,12 +4,13 @@ import json
 import logging
 import threading
 
-from django.db.models import F, Min
+from django.db.models import F, Min, QuerySet
 from django.db.models.functions import Greatest
 from django.utils import timezone
 
 from hitch.main.models import CodexInstance, SwarmMessage, SwarmSubscription, current_host
 from hitch.main.runtime import codex_pool, server_lifecycle
+from hitch.main.runtime.api import operation
 from hitch.main.sessions import agent_tasks, turn_startup
 from hitch.main.sessions.execution_settings import PreviousTurnApproval
 from hitch.main.sessions.session_settings import _is_allowed_session_cwd
@@ -32,40 +33,26 @@ def _loop() -> None:
 
 def deliver_pending() -> None:
     # Preserve order per recipient while retrying busy sessions independently.
-    pending = SwarmMessage.objects.filter(
-        delivered_at__isnull=True, board__archived=False,
-        recipient__host_id=current_host(), recipient__codex_archived=False,
-        recipient__project_id=F("board__project_id"), sender__project_id=F("board__project_id"),
-    )
-    queue = pending.values("recipient__thread_id").annotate(oldest=Min("pk"))
-    for item in queue:
-        thread_id = item["recipient__thread_id"]
+    for pk, thread_id in _messages():
         try:
             with turn_startup.claim_or_active(thread_id, blocking=False) as target:
                 if target is None:
                     continue
-                message = pending.select_related(
-                    "sender", "recipient", "steer_instance",
-                ).filter(pk=item["oldest"]).first()
+                message = _message(pk)
                 if message and _deliver(message, target):
-                    message.delivered_at = timezone.now()
-                    message.steer_instance = None
-                    message.save(update_fields=["delivered_at", "steer_instance"])
+                    _delivered(pk)
         except Exception:
             logger.exception("Will retry Swarm delivery to %s", thread_id)
 
-    notices = pending_board_notices()
-    for pk, thread_id in notices.values_list("pk", "recipient__thread_id"):
+    for pk, thread_id in _notices():
         try:
             with turn_startup.claim_or_active(thread_id, blocking=False) as target:
                 if target is None:
                     continue
-                subscription = notices.select_related("recipient", "steer_instance").filter(pk=pk).first()
+                subscription = _notice(pk)
                 if subscription and _deliver(subscription, target):
-                    SwarmSubscription.objects.filter(pk=pk).update(
-                        after_id=Greatest("after_id", subscription.steer_through_id),
-                        steer_instance=None, steer_through_id=None,
-                    )
+                    assert subscription.steer_through_id is not None
+                    _ack(pk, subscription.steer_through_id)
         except Exception:
             logger.exception("Will retry Swarm board notice to %s", thread_id)
 
@@ -104,13 +91,10 @@ def _deliver(
         # Persist the destination first so a scheduler restart can find a late ack.
         if item.steer_instance_id != target.pk:
             if isinstance(item, SwarmSubscription):
-                if not SwarmSubscription.objects.filter(pk=item.pk, after_id=item.after_id).update(
-                    steer_instance=target, steer_through_id=item.steer_through_id,
-                ):
+                if not _bind_notice(item.pk, item.after_id, target.pk, item.steer_through_id):
                     return False
-            else:
-                item.steer_instance = target
-                item.save(update_fields=["steer_instance"])
+            elif not _bind_message(item.pk, target.pk):
+                return False
         result = codex_pool.steer_instance(
             target.pk, expected_thread_id=recipient.thread_id, prompt=prompt, swarm_id=swarm_id,
         )
@@ -133,3 +117,58 @@ def _deliver(
         hitch_extra_instructions=previous.hitch_extra_instructions,
     )
     return True
+
+
+def _pending() -> QuerySet[SwarmMessage]:
+    return SwarmMessage.objects.filter(
+        delivered_at__isnull=True, board__archived=False,
+        recipient__host_id=current_host(), recipient__codex_archived=False,
+        recipient__project_id=F("board__project_id"), sender__project_id=F("board__project_id"),
+    )
+
+
+@operation("swarm/pending-messages")
+def _messages() -> list[tuple[int, str]]:
+    queue = _pending().values("recipient__thread_id").annotate(oldest=Min("pk"))
+    return [(item["oldest"], item["recipient__thread_id"]) for item in queue]
+
+
+@operation("swarm/message")
+def _message(pk: int) -> SwarmMessage | None:
+    return _pending().select_related("sender", "recipient", "steer_instance").filter(pk=pk).first()
+
+
+@operation("swarm/delivered")
+def _delivered(pk: int) -> None:
+    SwarmMessage.objects.filter(pk=pk, recipient__host_id=current_host()).update(
+        delivered_at=timezone.now(), steer_instance=None,
+    )
+
+
+@operation("swarm/pending-notices")
+def _notices() -> list[tuple[int, str]]:
+    return list(pending_board_notices().values_list("pk", "recipient__thread_id"))
+
+
+@operation("swarm/notice")
+def _notice(pk: int) -> SwarmSubscription | None:
+    return pending_board_notices().select_related("recipient", "steer_instance").filter(pk=pk).first()
+
+
+@operation("swarm/acknowledge")
+def _ack(pk: int, through: int) -> None:
+    SwarmSubscription.objects.filter(pk=pk, recipient__host_id=current_host()).update(
+        after_id=Greatest("after_id", through), steer_instance=None, steer_through_id=None,
+    )
+
+
+@operation("swarm/bind-notice")
+def _bind_notice(pk: int, after: int, worker: int, through: int | None) -> int:
+    return pending_board_notices().filter(pk=pk, after_id=after).update(
+        steer_instance_id=worker, steer_through_id=through,
+    )
+
+
+@operation("swarm/bind-message")
+def _bind_message(pk: int, worker: int) -> int:
+    return _pending().filter(pk=pk).update(steer_instance_id=worker)

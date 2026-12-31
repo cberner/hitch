@@ -1,9 +1,9 @@
 import json
 import os
-import sqlite3
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from datetime import timedelta
 from types import SimpleNamespace
 from typing import override
 from unittest.mock import patch
@@ -11,31 +11,42 @@ from unittest.mock import patch
 from django.contrib.auth import get_user_model
 from django.contrib.auth.models import AnonymousUser
 from django.core.exceptions import ImproperlyConfigured
-from django.db import connection
+from django.db import IntegrityError, OperationalError, connection
 from django.http import StreamingHttpResponse
 from django.test import LiveServerTestCase, RequestFactory, TestCase, TransactionTestCase, override_settings
 from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 
 from hitch.main import swarm
-from hitch.main.management.commands import hitch_daemon
+from hitch.main.management.commands import codex_worker, hitch_daemon
 from hitch.main.models import ApprovalRequest, CodexInstance, Project, SessionMetadata, UserSettings
-from hitch.main.remote_db.base import RemoteConnection, RemoteCursor
 from hitch.main.runtime import (
+    api,
     app_server_pool,
     codex_events,
     daemon_client,
-    daemon_state,
     host_refresh,
+    quota_watch,
+    rate_limit,
     reconciliation,
     routing,
+    shared,
     streaming,
 )
-from hitch.main.sessions import session_index, session_stage_refresh, token_usage, turn_startup
+from hitch.main.sessions import (
+    agent_status,
+    execution_settings,
+    session_index,
+    session_settings,
+    session_stage_refresh,
+    token_usage,
+    turn_startup,
+)
 from hitch.main.sessions.session_metadata_display import _session_row_for_metadata
 from hitch.main.test.support import _make_model, _make_project, _seed_cookies
 from hitch.main.views import common
 from hitch.main.views import settings as settings_views
+from hitch.main.workflows import pr_tracking
 from hitch.settings.hosts import host_tokens
 
 _HOSTS = ["a", "b"]
@@ -64,7 +75,7 @@ class DaemonTests(TransactionTestCase):
             return threading.Condition(lock)
 
         request = RequestFactory().post(
-            "/_hitch/daemon/poll/", HTTP_X_HITCH_HOST="b", HTTP_AUTHORIZATION=f"Bearer {_KEY}",
+            "/_hitch/v1/poll/", HTTP_X_HITCH_HOST="b", HTTP_AUTHORIZATION=f"Bearer {_KEY}",
         )
         with (
             patch.dict(routing._seen),
@@ -102,41 +113,131 @@ class DaemonTests(TransactionTestCase):
             self.assertEqual(routing._poll("b"), b"work")
             condition.assert_not_called()
 
-    def test_state_auth_and_transactions(self) -> None:
-        def send(operation: str, body: bytes) -> bytes:
-            return self.client.post(
-                f"/_hitch/daemon/{operation}/", body, content_type="application/octet-stream",
-                HTTP_X_HITCH_HOST="b", HTTP_AUTHORIZATION=f"Bearer {_KEY}",
-            ).content
+    def test_api_contract(self) -> None:
+        for handler in api._handlers.values():
+            api._schema(handler)
+        for operation in ("workers/find", "poll", "reply", "session"):
+            self.assertEqual(self.client.post(f"/_hitch/v1/{operation}/").status_code, 403)
+        headers = {"X-Hitch-Host": "b", "Authorization": f"Bearer {_KEY}"}
+        raw = {"op": "execute", "sql": "SELECT 1", "params": []}
+        for endpoint in ("daemon/state", "v1/state", "v1/transactions/begin"):
+            response = self.client.post(f"/_hitch/{endpoint}/", raw, content_type="application/json", headers=headers)
+            self.assertEqual(response.status_code, 404)
+        url = "/_hitch/v1/workers/find/"
+        self.assertEqual(self.client.post(url, raw, headers=headers).status_code, 415)
+        for payload in (raw, {"instance_id": True}, {"instance_id": 1, "host": "a"}):
+            response = self.client.post(url, payload, content_type="application/json", headers=headers)
+            self.assertEqual(response.status_code, 400)
 
-        for operation in ("state", "poll", "reply", "session"):
-            self.assertEqual(self.client.post(f"/_hitch/daemon/{operation}/").status_code, 403)
-        with patch("hitch.main.remote_db.base.post", side_effect=send):
-            conn = RemoteConnection()
-            cursor = RemoteCursor(conn)
-            conn.begin()
-            self.assertEqual(daemon_state._transactions.handle("other", {
-                "op": "commit", "transaction": conn.transaction,
-            }).content, b'{"error": "expired"}')
-            insert = "INSERT INTO main_recentprompt (prompt) VALUES (%s)"
-            cursor.execute(insert, ["rollback"])
-            conn.rollback()
-            conn.begin()
-            cursor.execute(insert, ["commit"])
-            conn.commit()
-            cursor.execute("SELECT prompt FROM main_recentprompt")
-            self.assertEqual(cursor.fetchall(), [["commit"]])
-            with self.assertRaises(sqlite3.OperationalError):
-                cursor.execute("DROP TABLE main_recentprompt")
-            with patch.object(daemon_state, "_transactions", daemon_state.Transactions()):
-                conn.begin()
-                cursor.execute(insert, ["abandoned"])
-                daemon_state._transactions.deadline = 0
-                daemon_state._transactions._expire()
-                with self.assertRaises(sqlite3.OperationalError):
-                    conn.commit()
-                cursor.execute("SELECT prompt FROM main_recentprompt")
-                self.assertEqual(cursor.fetchall(), [["commit"]])
+        response = self.client.post(
+            "/_hitch/v1/usage/checked-batch/", {"thread_ids": ["ok", 42]},
+            content_type="application/json", headers=headers,
+        )
+        self.assertEqual(response.status_code, 400)
+
+    @override_settings(HITCH_SERVER_URL="https://example.test")
+    def test_lost_write_response_is_not_replayed(self) -> None:
+        with (
+            patch.object(daemon_client, "post", side_effect=OSError) as post,
+            self.assertRaises(OperationalError),
+        ):
+            shared.claim(42, 1234)
+        post.assert_called_once()
+        operation, body = post.call_args.args
+        self.assertEqual(operation, "workers/claim")
+        self.assertEqual(json.loads(body), {"instance_id": 42, "pid": 1234})
+
+    def _send_from_b(self, operation: str, body: bytes) -> bytes:
+        with override_settings(HITCH_SERVER_URL=""):
+            response = self.client.post(
+                f"/_hitch/v1/{operation}/", body, content_type="application/json",
+                HTTP_X_HITCH_HOST="b", HTTP_AUTHORIZATION=f"Bearer {_KEY}",
+            )
+            self.assertIn(response.status_code, (200, 409, 422), operation)
+            return response.content
+
+    def test_remote_status_and_cached_pane(self) -> None:
+        SessionMetadata.objects.create(thread_id="local", status_bullets=["private"])
+        SessionMetadata.all_hosts.create(thread_id="remote", host_id="b")
+        SessionMetadata.all_hosts.create(thread_id="archived", host_id="b", codex_archived=True)
+        worker = CodexInstance.all_hosts.create(thread_id="remote", host_id="b", pid=42, status="running")
+        with override_settings(HITCH_SERVER_URL="https://example.test"), patch.object(
+            daemon_client, "post", side_effect=self._send_from_b,
+        ):
+            self.assertFalse(agent_status.replace("local", ["wrong host"]))
+            self.assertEqual(agent_status.for_thread("local"), [])
+            self.assertFalse(agent_status.replace("archived", ["stale"]))
+            self.assertTrue(agent_status.replace("remote", ["  Shipping  "]))
+            with self.assertRaises(ValueError):
+                agent_status.replace("remote", ["   "])
+            self.assertEqual(agent_status.for_thread("remote"), ["Shipping"])
+            for method, payload in (
+                (codex_events.GOAL_UPDATED_METHOD, {"goal": {"objective": "Ship", "tokensUsed": 12}}),
+                (codex_events.TASK_PLAN_UPDATED_METHOD, {"plan": [{"step": "Test"}]}),
+            ):
+                codex_events.cache_pane_event(worker, {
+                    "method": method, "payload": {"threadId": worker.thread_id, **payload},
+                })
+            worker.status = CodexInstance.STATUS_COMPLETED
+            worker.ended_at = timezone.now()
+            codex_worker._commit_terminal_status(worker)
+            self.assertFalse(shared.finish(worker.pk, "failed", timezone.now(), "late", pane_events={}))
+            goal, plan = codex_events.cached_pane("remote")
+            self.assertEqual(goal and goal.tokens_used, 12)
+            self.assertEqual(plan and plan.steps[0].step, "Test")
+            self.assertTrue(agent_status.replace("remote", []))
+            self.assertEqual(agent_status.for_thread("remote"), [])
+        self.assertEqual(agent_status.for_thread("local"), ["private"])
+        self.assertEqual(codex_events.cached_pane("remote"), (None, None))
+
+    def test_remote_operations_use_authenticated_host(self) -> None:
+        local = CodexInstance.objects.create(thread_id="local", pid=0)
+        user = get_user_model().objects.create_user("viewer")
+        remote = CodexInstance.all_hosts.create(thread_id="remote", host_id="b", pid=0, status="starting")
+        with override_settings(HITCH_SERVER_URL="https://example.test"), patch.object(
+            daemon_client, "post", side_effect=self._send_from_b,
+        ):
+            settings_views._create_project("original", "/repo", "")
+            with self.assertRaises(IntegrityError):
+                settings_views._create_project("duplicate", "/repo", "")
+            self.assertEqual([p.name for p in shared.projects()], ["original"])
+            self.assertIsNone(shared.find(local.pk))
+            self.assertFalse(shared.claim(local.pk, 123))
+            session = session_index.upsert_local_session(thread_id="remote", cwd="/repo")
+            self.assertEqual(session.host_id, "b")
+            self.assertEqual(shared.session("remote"), session)
+            self.assertTrue(shared.claim(remote.pk, 321))
+            self.assertEqual(shared.worker(remote.pk).pid, 321)
+            approval = codex_worker._create_pending_approval(instance_id=remote.pk, method="test", params={})
+            self.assertEqual(codex_worker._read_decision(approval), ("", None))
+            codex_worker._record_live_approval_decision(approval, "decline")
+            self.assertEqual(codex_worker._read_decision(approval), ("decline", None))
+            self.assertTrue(shared.finish(remote.pk, "completed", timezone.now(), ""))
+            self.assertFalse(shared.finish(remote.pk, "failed", timezone.now(), "late"))
+            self.assertEqual(shared.worker(remote.pk).status, "completed")
+            self.assertTrue(rate_limit.claim("test", min_interval=timedelta(seconds=30), now=timezone.now()))
+            self.assertFalse(rate_limit.claim("test"))
+            self.assertEqual(quota_watch._watchers(), [])
+            self.assertEqual(session_stage_refresh._thread_ids_awaiting_input(["remote"]), set())
+            preflight = pr_tracking.ordinary_pr_watch_preflight(thread_id="remote", requested_pr={})
+            self.assertTrue(preflight.requires_checkout_validation)
+            watch, _ = pr_tracking.begin_pr_watch_invocation(
+                thread_id="remote", cwd="/repo", instance_id=remote.pk, user_message_index=1,
+                agent_kind="", requested_pr={"url": "https://github.com/org/repo/pull/1"},
+                ordinary_preflight=preflight,
+            )
+            self.assertIsNotNone(watch)
+            self.assertFalse(pr_tracking.watch_registration_cancelled(watch))
+            resolved = execution_settings.save_session_approval(
+                "remote", cwd="/repo", override="", defaults=execution_settings.RequestApproval("prompt_user"),
+            )
+            self.assertEqual(resolved.mode, "prompt_user")
+            values = session_settings._settings_values_for_user(session_settings._settings_for_user(user.pk))
+            session_settings._save_user_settings(user, values._replace(model="remote"))
+            self.assertEqual(session_settings._settings_for_user(user.pk).model, "remote")
+            with self.assertRaises(swarm.SwarmError):
+                swarm.dm("remote", {"action": "sessions"})
+        self.assertFalse(SessionMetadata.objects.filter(thread_id="remote").exists())
 
 
 @override_settings(HITCH_HOSTS=["a", "b", "c"], HITCH_HOST_ID="a", HITCH_DAEMONS={"b": _KEY, "c": "y" * 48})
@@ -159,7 +260,7 @@ class SessionRoutingTests(LiveServerTestCase):
             reply = json.dumps({"id": info["id"], "done": True}).encode()
             for host, key, status in (("c", "y" * 48, 410), ("b", _KEY, 200)):
                 result = self.client.post(
-                    "/_hitch/daemon/reply/", reply + b"\n" + json.dumps({"host": host}).encode(),
+                    "/_hitch/v1/reply/", reply + b"\n" + json.dumps({"host": host}).encode(),
                     content_type="application/octet-stream",
                     HTTP_X_HITCH_HOST=host, HTTP_AUTHORIZATION=f"Bearer {key}",
                 )
@@ -262,12 +363,16 @@ class HostTests(TestCase):
         content_type = "image/png"
 
         def reply(job: routing.Job) -> None:
+            info = json.loads(job.payload.partition(b"\n")[0])
+            self.assertEqual(info["user"], [7, "viewer"])
+            self.assertEqual(info["headers"]["Cookie"].strip(), "csrftoken=keep")
             headers = [("Content-Type", content_type), ("Content-Length", "3")]
             job.replies.put(({"done": False, "status": 200, "headers": headers, "cookies": []}, b""))
             job.replies.put(({"done": False}, b"png"))
             job.replies.put(({"done": True}, b""))
 
-        request = RequestFactory().get("/image/")
+        request = RequestFactory().get("/image/", HTTP_COOKIE="sessionid=private; csrftoken=keep")
+        request.user = get_user_model()(pk=7, username="viewer")
         with patch.object(streaming, "LONG_REQUEST_SLOTS", slots), patch.object(routing, "_enqueue", reply):
             image = routing._forward(request, "b")
             assert isinstance(image, StreamingHttpResponse)

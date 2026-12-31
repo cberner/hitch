@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from typing import Literal
 
 from hitch.main.models import CodexInstance, SessionMetadata
+from hitch.main.runtime.api import operation
 from hitch.main.sessions.settings_cookies import _DEFAULT_APPROVAL_MODE, _VALID_APPROVAL_MODES
 
 
@@ -51,6 +52,7 @@ def resolve_approval(
     )
 
 
+@operation("sessions/approval")
 def save_session_approval(
     thread_id: str, *, cwd: str, override: str, defaults: RequestApproval,
 ) -> ResolvedApproval:

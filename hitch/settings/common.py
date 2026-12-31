@@ -138,7 +138,11 @@ HITCH_HOSTS = [HITCH_HOST_ID, *HITCH_DAEMONS] if HITCH_DAEMONS or HITCH_SERVER_U
 if HITCH_SERVER_URL:
     if "HITCH_HOST_ID" not in os.environ:
         raise ImproperlyConfigured("A daemon requires an explicit HITCH_HOST_ID")
-    DATABASES = {"default": {"ENGINE": "hitch.main.remote_db", "NAME": HITCH_SERVER_URL}}
+    MIDDLEWARE[MIDDLEWARE.index("django.contrib.auth.middleware.AuthenticationMiddleware")] = (
+        "hitch.main.runtime.routing.ForwardedUser"
+    )
+    MESSAGE_STORAGE = "django.contrib.messages.storage.cookie.CookieStorage"
+    DATABASES = {"default": {"ENGINE": "django.db.backends.dummy", "NAME": HITCH_SERVER_URL}}
 
 
 # Password validation

@@ -27,9 +27,11 @@ from hitch.main.models import (
     Project,
     ProjectCheckout,
     SessionMetadata,
+    current_host,
 )
 from hitch.main.repos import same_repo_or_worktree
-from hitch.main.runtime import app_server_pool, systemd_isolation
+from hitch.main.runtime import app_server_pool, shared, systemd_isolation
+from hitch.main.runtime.api import operation
 from hitch.main.sessions import session_index
 from hitch.main.sessions.hitch_instructions import DEFAULT_HITCH_EXTRA_INSTRUCTIONS
 from hitch.main.sessions.project_visibility import (
@@ -139,35 +141,7 @@ def _associate_existing_sessions_with_project(project: Project, request: HttpReq
 
     # Keep the shared SQLite writer free during discovery and between batches.
     for batch in batched(matches, 100, strict=False):
-        with transaction.atomic():
-            existing = SessionMetadata.all_hosts.only(
-                "thread_id", "host_id", "project_id", "project_cleared",
-                "codex_archived", "codex_archived_at", "codex_thread_source",
-            ).in_bulk(batch, field_name="thread_id")
-            new_rows = []
-            updates = []
-            for thread_id in batch:
-                row = existing.get(thread_id)
-                if row and (row.host_id != checkout.host_id or row.project_id is not None or row.project_cleared):
-                    continue
-                if row is None:
-                    row = SessionMetadata(thread_id=thread_id)
-                    new_rows.append(row)
-                else:
-                    updates.append(row)
-                cwd, archived, source = matches[thread_id]
-                row.cwd = cwd
-                row.project = project
-                row.updated_at = timezone.now()
-                if archived:
-                    row.codex_archived = True
-                    row.codex_archived_at = row.codex_archived_at or row.updated_at
-                if source:
-                    row.codex_thread_source = source
-            SessionMetadata.objects.bulk_create(new_rows)
-            SessionMetadata.objects.bulk_update(updates, [
-                "cwd", "project", "updated_at", "codex_archived", "codex_archived_at", "codex_thread_source",
-            ])
+        _associate_batch(project.pk, {key: matches[key] for key in batch})
 
 
 def _matching_project_exists(
@@ -176,7 +150,7 @@ def _matching_project_exists(
     *,
     projects: Iterable[Project] | None = None,
 ) -> bool:
-    candidates = projects if projects is not None else Project.objects.all()
+    candidates = projects if projects is not None else shared.projects()
     for project in candidates:
         if not project.repo_path:
             continue
@@ -190,7 +164,7 @@ def _matching_project_exists(
 
 def _creatable_project_repos(discovered_repos: list[str]) -> list[str]:
     creatable: list[str] = []
-    projects = tuple(Project.objects.all())
+    projects = tuple(shared.projects())
     for repo_path in discovered_repos:
         repo_common_dir = str(common.git_common_dir(repo_path) or "")
         if _matching_project_exists(
@@ -419,7 +393,7 @@ def update_archived_session_visibility(request: HttpRequest) -> HttpResponse:
 
 @require_http_methods(["POST"])
 def update_visible_session_projects(request: HttpRequest) -> HttpResponse:
-    projects = list(Project.objects.all())
+    projects = shared.projects()
     valid_project_ids = {project.pk for project in projects}
     posted_project_ids: set[int] = set()
     for raw_project_id in request.POST.getlist("visible_project"):
@@ -463,7 +437,7 @@ def new_project(request: HttpRequest) -> HttpResponse:
             {
                 "repos": repos,
                 "unlinked": (
-                    [p for p in Project.objects.all() if not p.local_checkout] if django_settings.HITCH_HOSTS else []
+                    [p for p in shared.projects() if not p.local_checkout] if django_settings.HITCH_HOSTS else []
                 ),
                 "name_max_len": common._PROJECT_NAME_MAX_LEN,
                 "index_url": reverse("index"),
@@ -492,10 +466,9 @@ def new_project(request: HttpRequest) -> HttpResponse:
             project, error = common._posted_project(link)
             if not django_settings.HITCH_HOSTS or error or project is None or project.repo_path:
                 return HttpResponseBadRequest("Choose an unlinked project")
-            ProjectCheckout.objects.create(project=project, repo_path=repo_path, git_common_dir=repo_common_dir)
-            project.refresh_from_db()
+            project = _link_checkout(project.pk, repo_path, repo_common_dir)
         else:
-            project = Project.create_with_checkout(name=name, repo_path=repo_path, git_common_dir=repo_common_dir)
+            project = _create_project(name, repo_path, repo_common_dir)
     except IntegrityError:
         return HttpResponseBadRequest("Project or repository already linked on this host")
     _associate_existing_sessions_with_project(project, request)
@@ -551,3 +524,49 @@ def edit_project(request: HttpRequest) -> HttpResponse:
     if updates:
         project.save(update_fields=[*updates, "updated_at"])
     return redirect(common._safe_next_url(request) or "index")
+
+
+@operation("projects/associate")
+@transaction.atomic
+def _associate_batch(project_id: int, matches: dict[str, tuple[str, bool, str]]) -> None:
+    batch = tuple(matches)
+    existing = SessionMetadata.all_hosts.only(
+        "thread_id", "host_id", "project_id", "project_cleared",
+        "codex_archived", "codex_archived_at", "codex_thread_source",
+    ).in_bulk(batch, field_name="thread_id")
+    new_rows = []
+    updates = []
+    for thread_id in batch:
+        row = existing.get(thread_id)
+        if row and (row.host_id != current_host() or row.project_id is not None or row.project_cleared):
+            continue
+        if row is None:
+            row = SessionMetadata(thread_id=thread_id)
+            new_rows.append(row)
+        else:
+            updates.append(row)
+        cwd, archived, source = matches[thread_id]
+        row.cwd = cwd
+        row.project_id = project_id
+        row.updated_at = timezone.now()
+        if archived:
+            row.codex_archived = True
+            row.codex_archived_at = row.codex_archived_at or row.updated_at
+        if source:
+            row.codex_thread_source = source
+    SessionMetadata.objects.bulk_create(new_rows)
+    SessionMetadata.objects.bulk_update(updates, [
+        "cwd", "project", "updated_at", "codex_archived", "codex_archived_at", "codex_thread_source",
+    ])
+
+
+@operation("projects/link")
+@transaction.atomic
+def _link_checkout(project_id: int, path: str, common_dir: str) -> Project:
+    ProjectCheckout.objects.create(project_id=project_id, repo_path=path, git_common_dir=common_dir)
+    return Project.objects.get(pk=project_id)
+
+
+@operation("projects/create")
+def _create_project(name: str, path: str, common_dir: str) -> Project:
+    return Project.create_with_checkout(name=name, repo_path=path, git_common_dir=common_dir)

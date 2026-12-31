@@ -8,13 +8,17 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, NamedTuple
 
+from django.db import transaction
 from django.db.models import Q, QuerySet
 from django.utils import timezone
 from openai_codex import Codex, CodexError
 from openai_codex.generated.v2_all import SortDirection, ThreadSortKey
+from pydantic import BaseModel, ConfigDict
 
 from hitch.main.models import Project, SessionIndexSyncState, SessionMetadata
 from hitch.main.repos import same_repo_or_worktree
+from hitch.main.runtime import shared
+from hitch.main.runtime.api import operation
 from hitch.main.sessions import lifecycle as session_lifecycle
 
 logger = logging.getLogger(__name__)
@@ -46,6 +50,7 @@ class _SourceRefreshResult(NamedTuple):
     seen_thread_ids: set[str]
 
 
+@operation("index/stale")
 def should_refresh(*, archived: bool) -> bool:
     source = (
         SessionIndexSyncState.SOURCE_ARCHIVED
@@ -62,6 +67,7 @@ def should_refresh(*, archived: bool) -> bool:
     return last_synced < timezone.now() - STALE_AFTER
 
 
+@operation("index/complete")
 def is_complete(*, archived: bool) -> bool:
     source = _source_name(archived=archived)
     return bool(
@@ -71,6 +77,7 @@ def is_complete(*, archived: bool) -> bool:
     )
 
 
+@operation("index/cursor")
 def _pending_cursor(*, archived: bool) -> str | None:
     return SessionIndexSyncState.objects.filter(source=_source_name(archived=archived)).values_list(
         "next_cursor", flat=True
@@ -130,9 +137,7 @@ def refresh_from_codex(
                 active_next_cursor = source_result.next_cursor
         except CodexError:
             if start_cursor:
-                SessionIndexSyncState.objects.filter(
-                    source=_source_name(archived=archived), next_cursor=start_cursor,
-                ).update(next_cursor="")
+                _clear_cursor(archived, start_cursor)
             failed = True
             logger.warning("failed to refresh %s session index", "archived" if archived else "active")
     return RefreshResult(
@@ -143,6 +148,7 @@ def refresh_from_codex(
     )
 
 
+@operation("index/sync")
 def mark_synced(*, archived: bool, complete: bool, next_cursor: str = "") -> None:
     source = _source_name(archived=archived)
     previous_complete = is_complete(archived=archived)
@@ -167,7 +173,7 @@ def upsert_thread(
         return None
     with session_lifecycle.hold(thread_id, blocking=False, observed_cwd=_thread_cwd(thread) or "") as acquired:
         if not acquired:
-            return SessionMetadata.objects.filter(thread_id=thread_id).first()
+            return shared.session(thread_id)
         return _upsert_thread_locked(
             thread,
             thread_id=thread_id,
@@ -185,7 +191,7 @@ def _upsert_thread_locked(
 ) -> SessionMetadata:
     cwd = _thread_cwd(thread) or ""
     archived = _thread_is_archived(thread)
-    existing = SessionMetadata.objects.filter(thread_id=thread_id).first()
+    existing = shared.session(thread_id)
     # Missing-rollout sessions have only Hitch state; Codex's orphan index row
     # cannot supersede it until a successful archive/unarchive clears the flag.
     if existing is not None and existing.archive_local_only:
@@ -215,11 +221,7 @@ def _upsert_thread_locked(
         defaults["project_cleared"] = False
     elif existing.project_id is None and not existing.project_cleared:
         defaults["project"] = _project_for_cwd(cwd, projects)
-    metadata, _created = SessionMetadata.objects.update_or_create(
-        thread_id=thread_id,
-        defaults=defaults,
-    )
-    return metadata
+    return _publish(thread_id, defaults)
 
 
 def upsert_local_session(
@@ -236,7 +238,7 @@ def upsert_local_session(
     codex_path: str | None = None,
 ) -> SessionMetadata:
     now = timezone.now()
-    existing = SessionMetadata.objects.filter(thread_id=thread_id).first()
+    existing = shared.session(thread_id)
     defaults = _codex_defaults(
         thread_id=thread_id,
         cwd=cwd,
@@ -257,13 +259,10 @@ def upsert_local_session(
     defaults["project_cleared"] = project_cleared
     if auto_pr_enabled is not None:
         defaults["auto_pr_enabled"] = auto_pr_enabled
-    metadata, _created = SessionMetadata.objects.update_or_create(
-        thread_id=thread_id,
-        defaults=defaults,
-    )
-    return metadata
+    return _publish(thread_id, defaults)
 
 
+@operation("sessions/rename")
 def update_cached_name(thread_id: str, name: str) -> None:
     display_title = display_title_for(thread_id=thread_id, name=name, preview="")
     SessionMetadata.objects.filter(thread_id=thread_id).update(
@@ -275,11 +274,11 @@ def update_cached_name(thread_id: str, name: str) -> None:
 
 def update_cached_archived(
     thread_id: str, *, archived: bool, thread: Any | None = None,
-    local_only: bool = False,
+    local_only: bool = False, rollout_path: str | None = None,
 ) -> None:
     now = timezone.now()
     archived_at = now if archived else None
-    existing = SessionMetadata.objects.filter(thread_id=thread_id).first()
+    existing = shared.session(thread_id)
     defaults: dict[str, Any] = {
         "codex_archived": archived,
         "archive_local_only": local_only,
@@ -301,14 +300,14 @@ def update_cached_archived(
             thread_source=_metadata_value(getattr(thread, "thread_source", None)),
             existing=None,
         )
-        defaults["project"] = _project_for_cwd(cwd, Project.objects.all())
+        defaults["project"] = _project_for_cwd(cwd, shared.projects())
         defaults["project_cleared"] = False
-    SessionMetadata.objects.update_or_create(
-        thread_id=thread_id,
-        defaults=defaults,
-    )
+    if rollout_path is not None:
+        defaults["codex_path"] = rollout_path
+    _publish(thread_id, defaults)
 
 
+@operation("sessions/activity")
 def record_turn_activity(thread_id: str, *, updated_at: datetime | None = None) -> None:
     """Advance a session's recency for a worker lifecycle transition.
 
@@ -441,6 +440,7 @@ def _refresh_source(
     )
 
 
+@operation("index/invalidate")
 def _invalidate_absent_source_rows(*, archived: bool, seen_thread_ids: set[str]) -> None:
     SessionMetadata.objects.exclude(thread_id__in=seen_thread_ids).filter(
         codex_updated_at__isnull=False,
@@ -568,3 +568,46 @@ def _project_for_cwd(cwd: str, projects: Iterable[Project]) -> Project | None:
         ),
         None,
     )
+
+
+@operation("index/reset-cursor")
+def _clear_cursor(archived: bool, cursor: str) -> None:
+    SessionIndexSyncState.objects.filter(
+        source=_source_name(archived=archived), next_cursor=cursor,
+    ).update(next_cursor="")
+
+
+def _publish(thread_id: str, defaults: dict[str, Any]) -> SessionMetadata:
+    if "project" in defaults:
+        project = defaults.pop("project")
+        defaults["project_id"] = project.pk if project else None
+    return _publish_snapshot(thread_id, Snapshot(**defaults))
+
+
+class Snapshot(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    codex_archived: bool
+    codex_archived_at: datetime | None
+    codex_updated_at: datetime
+    codex_last_synced_at: datetime
+    codex_created_at: datetime | None = None
+    cwd: str = ""
+    codex_display_title: str = ""
+    codex_name: str = ""
+    codex_preview: str = ""
+    codex_path: str = ""
+    codex_thread_source: str = ""
+    project_id: int | None = None
+    project_cleared: bool = False
+    archive_local_only: bool = False
+    auto_pr_enabled: bool = False
+
+
+@operation("sessions/publish")
+@transaction.atomic
+def _publish_snapshot(thread_id: str, snapshot: Snapshot) -> SessionMetadata:
+    metadata, _ = SessionMetadata.objects.update_or_create(
+        thread_id=thread_id, defaults=snapshot.model_dump(exclude_unset=True),
+    )
+    return metadata

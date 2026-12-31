@@ -3,7 +3,6 @@
 from pathlib import Path
 
 from django.contrib import messages
-from django.db import transaction
 from django.http import (
     HttpRequest,
     HttpResponse,
@@ -20,7 +19,8 @@ from hitch.main.models import (
     CodexInstance,
     SessionMetadata,
 )
-from hitch.main.runtime import app_server_pool, codex_pool, reconciliation
+from hitch.main.runtime import app_server_pool, codex_pool, reconciliation, shared
+from hitch.main.runtime.api import operation
 from hitch.main.runtime.db import run_ignoring_database_locks
 from hitch.main.sessions import lifecycle as session_lifecycle
 from hitch.main.sessions import session_index
@@ -62,6 +62,7 @@ def _archive_conflict_response(
     return redirect("session", session_id=session_id)
 
 
+@operation("approvals/apply-mode")
 def _apply_live_session_approval_mode(
     session_id: str, effective_approval_mode: str
 ) -> None:
@@ -94,21 +95,14 @@ def set_session_project(request: HttpRequest, session_id: str) -> HttpResponse:
         return HttpResponseBadRequest(error)
     # Project reassignment must not race the final eligibility check for a DM.
     with session_lifecycle.hold(session_id):
-        metadata = SessionMetadata.objects.filter(thread_id=session_id).first()
+        metadata = shared.session(session_id)
         cwd = metadata.cwd if metadata is not None and metadata.cwd else ""
         if not cwd:
             stored_cwd = _read_thread_cwd(request, session_id)
             if stored_cwd is None:
                 return HttpResponseBadRequest("session is archived or unknown")
             cwd = stored_cwd
-        SessionMetadata.objects.update_or_create(
-            thread_id=session_id,
-            defaults={
-                "cwd": cwd,
-                "project": project,
-                "project_cleared": project is None,
-            },
-        )
+        _assign_project(session_id, cwd, project.pk if project else None)
     return redirect("session", session_id=session_id)
 
 @require_http_methods(["POST"])
@@ -117,7 +111,7 @@ def set_session_approval_mode(request: HttpRequest, session_id: str) -> HttpResp
     if approval_mode and approval_mode not in _VALID_APPROVAL_MODES:
         return HttpResponseBadRequest("invalid approval mode")
     with session_lifecycle.hold(session_id):
-        metadata = SessionMetadata.objects.filter(thread_id=session_id).first()
+        metadata = shared.session(session_id)
         cwd = metadata.cwd if metadata is not None and metadata.cwd else ""
         if not cwd:
             stored_cwd = _read_thread_cwd(request, session_id)
@@ -150,18 +144,12 @@ def set_session_model(request: HttpRequest, session_id: str) -> HttpResponse:
     selected = next(item for item in models_data if item.id == model)
     effort = effort or _model_default_effort(selected)
     with session_lifecycle.hold(session_id):
-        metadata = SessionMetadata.objects.filter(thread_id=session_id).first()
+        metadata = shared.session(session_id)
         cwd = metadata.cwd if metadata is not None and metadata.cwd else _read_thread_cwd(request, session_id)
         if cwd is None:
             return HttpResponseBadRequest("Session is unknown.")
-        SessionMetadata.objects.update_or_create(
-            thread_id=session_id,
-            defaults={"cwd": cwd, "model": model, "reasoning_effort": effort},
-        )
-        instances = list(CodexInstance.objects.filter(
-            thread_id=session_id,
-            status__in=CodexInstance.ACTIVE_STATUSES,
-        ))
+        _set_model(session_id, cwd, model, effort)
+        instances = shared.active(session_id)
         results = [codex_pool.update_instance_model(
             instance, model=model, reasoning_effort=effort,
         ) for instance in instances]
@@ -227,7 +215,7 @@ def set_session_archived(request: HttpRequest, session_id: str) -> HttpResponse:
                 )
         settings = _stored_settings(request)
         is_archived = archived == "true"
-        metadata = SessionMetadata.objects.filter(thread_id=session_id).first()
+        metadata = shared.session(session_id)
         if not is_archived and _locally_archived_active_rollout(metadata) is not None:
             session_index.update_cached_archived(session_id, archived=False)
             return _archive_success_response(request, session_id, archived=False)
@@ -267,17 +255,10 @@ def set_session_archived(request: HttpRequest, session_id: str) -> HttpResponse:
                 )
             )
             try:
-                with transaction.atomic():
-                    session_index.update_cached_archived(
-                        session_id,
-                        archived=is_archived,
-                        thread=thread_for_metadata,
-                        local_only=local_only,
-                    )
-                    if not local_only:
-                        SessionMetadata.objects.filter(thread_id=session_id).update(
-                            codex_path=str(rollout_path) if rollout_path is not None else ""
-                        )
+                session_index.update_cached_archived(
+                    session_id, archived=is_archived, thread=thread_for_metadata, local_only=local_only,
+                    rollout_path=None if local_only else str(rollout_path or ""),
+                )
             except Exception:
                 if local_only:
                     raise
@@ -296,7 +277,7 @@ def set_session_archived(request: HttpRequest, session_id: str) -> HttpResponse:
                 raise
         if rollout_path is not None:
             # This thread's rollout moved, so only its file-keyed cache is stale.
-            ArchivedSessionTokenUsage.objects.filter(thread_id=session_id).delete()
+            _discard_usage(session_id)
     return _archive_success_response(request, session_id, archived=is_archived)
 
 
@@ -308,3 +289,23 @@ def _archive_success_response(request: HttpRequest, session_id: str, *, archived
     if archived:
         return redirect("index")
     return redirect("session", session_id=session_id)
+
+
+@operation("sessions/assign-project")
+def _assign_project(thread_id: str, cwd: str, project_id: int | None) -> None:
+    SessionMetadata.objects.update_or_create(
+        thread_id=thread_id, defaults={"cwd": cwd, "project_id": project_id, "project_cleared": project_id is None},
+    )
+
+
+@operation("sessions/set-model")
+def _set_model(thread_id: str, cwd: str, model: str, effort: str) -> None:
+    SessionMetadata.objects.update_or_create(
+        thread_id=thread_id, defaults={"cwd": cwd, "model": model, "reasoning_effort": effort},
+    )
+
+
+@operation("usage/discard")
+def _discard_usage(thread_id: str) -> None:
+    if SessionMetadata.objects.filter(thread_id=thread_id).exists():
+        ArchivedSessionTokenUsage.objects.filter(thread_id=thread_id).delete()

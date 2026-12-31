@@ -30,7 +30,9 @@ def local_session_token() -> str:
 def post(operation: str, body: bytes = b"") -> bytes:
     token = settings.HITCH_DAEMON_TOKEN
     url = settings.HITCH_SERVER_URL
-    headers = {"X-Hitch-Host": settings.HITCH_HOST_ID, "Content-Type": "application/octet-stream"}
+    binary = operation in {"poll", "reply"}
+    content_type = "application/octet-stream" if binary else "application/json"
+    headers = {"X-Hitch-Host": settings.HITCH_HOST_ID, "Content-Type": content_type}
     if not url and operation == "session":
         token = local_session_token()
         if not token:
@@ -39,7 +41,7 @@ def post(operation: str, body: bytes = b"") -> bytes:
         url = "http://" + bind.replace("0.0.0.0:", "127.0.0.1:").replace("[::]:", "[::1]:")
         headers["Host"] = settings.ALLOWED_HOSTS[0].lstrip(".")
     headers["Authorization"] = f"Bearer {token}"
-    # Reuse connections for bursts of ORM requests. Never replay a lost POST.
+    # Reuse connections for bursts of API calls. Never replay a lost POST.
     connection: HTTPConnection | None = getattr(_local, "connection", None)
     if connection and time.monotonic() - _local.last_used >= 1:
         connection.close()
@@ -51,9 +53,11 @@ def post(operation: str, body: bytes = b"") -> bytes:
         else:
             connection = HTTPConnection(server.netloc, timeout=15)
     try:
-        connection.request("POST", f"/_hitch/daemon/{operation}/", body, headers)
+        connection.request("POST", f"/_hitch/v1/{operation}/", body, headers)
         response = connection.getresponse()
-        if response.status != 200:
+        # Named operations report missing resources, conflicts and domain
+        # errors as JSON. Transport failures must never replay a write.
+        if response.status != 200 and (binary or response.status not in (404, 409, 422)):
             raise OSError(f"Hitch daemon {operation} returned HTTP {response.status}")
         result = response.read()
     except Exception:

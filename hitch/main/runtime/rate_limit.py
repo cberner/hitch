@@ -18,12 +18,14 @@ from django.db import transaction
 from django.utils import timezone
 
 from hitch.main.models import RefreshThrottle
+from hitch.main.runtime.api import operation
 from hitch.main.runtime.db import run_ignoring_database_locks
 
 # Default floor on how often any one resource may be pinged across the whole app.
 DEFAULT_MIN_INTERVAL = timedelta(minutes=2)
 
 
+@operation("throttles/claim")
 def claim(
     key: str,
     *,

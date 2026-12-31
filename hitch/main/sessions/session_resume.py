@@ -24,7 +24,8 @@ from hitch.main.models import (
     CodexInstance,
     SessionMetadata,
 )
-from hitch.main.runtime import app_server_pool, codex_pool, rollout
+from hitch.main.runtime import app_server_pool, codex_pool, rollout, shared
+from hitch.main.runtime.api import operation
 from hitch.main.runtime.rollout_state import (
     _ARCHIVED_SESSIONS_DIR,
     _rollout_path_from_value,
@@ -101,14 +102,12 @@ def _record_session_unarchived(session_id: str, *, thread: Any | None = None) ->
     session_index.update_cached_archived(
         session_id, archived=False, thread=thread
     )
-    SessionMetadata.objects.filter(thread_id=session_id).update(codex_path="")
-    ArchivedSessionTokenUsage.objects.filter(thread_id=session_id).delete()
+    clear_rollout_cache(session_id)
 
 
 def _record_session_rearchived_after_rejected_turn(session_id: str) -> None:
     session_index.update_cached_archived(session_id, archived=True)
-    SessionMetadata.objects.filter(thread_id=session_id).update(codex_path="")
-    ArchivedSessionTokenUsage.objects.filter(thread_id=session_id).delete()
+    clear_rollout_cache(session_id)
 
 
 def _unarchive_session_for_turn(
@@ -145,11 +144,7 @@ def _restore_archived_session_for_rejected_turn(
 
 
 def _session_detail_metadata(session_id: str) -> SessionMetadata | None:
-    metadata = (
-        SessionMetadata.objects.select_related("project")
-        .filter(thread_id=session_id)
-        .first()
-    )
+    metadata = shared.detail(session_id)
     if metadata is None or metadata.codex_path:
         return metadata
     rollout_path = _stored_rollout_path_for_thread(session_id)
@@ -159,11 +154,7 @@ def _session_detail_metadata(session_id: str) -> SessionMetadata | None:
     metadata.codex_archived = metadata.codex_archived or _rollout_path_is_archived(
         rollout_path
     )
-    SessionMetadata.objects.filter(pk=metadata.pk, codex_path="").update(
-        codex_path=metadata.codex_path,
-        codex_archived=metadata.codex_archived,
-        codex_last_synced_at=timezone.now(),
-    )
+    _remember_path(metadata.pk, metadata.codex_path, metadata.codex_archived)
     return metadata
 
 
@@ -198,11 +189,7 @@ def thread_has_dynamic_tool(
     thread_id: str, *, namespace: str, name: str
 ) -> bool:
     """Check the immutable dynamic-tool registration in a thread rollout."""
-    metadata_path = (
-        SessionMetadata.objects.filter(thread_id=thread_id)
-        .values_list("codex_path", flat=True)
-        .first()
-    )
+    metadata_path = _recorded_path(thread_id)
     rollout_path = _rollout_path_from_value(metadata_path)
     if rollout_path is None or not rollout_path.is_file():
         rollout_path = _stored_rollout_path_for_thread(thread_id)
@@ -414,6 +401,7 @@ def _entries_include_transcript(entries: Iterable[Mapping[str, Any]]) -> bool:
     return any(entry.get("kind") in {"user", "agent"} for entry in entries)
 
 
+@operation("sessions/last-model")
 def _stored_model_config_for_session(
     session_id: str,
 ) -> rollout.SessionModelConfig | None:
@@ -431,3 +419,21 @@ def _stored_model_config_for_session(
         model=model,
         reasoning_effort=reasoning_effort,
     )
+
+
+@operation("sessions/clear-rollout")
+def clear_rollout_cache(session_id: str) -> None:
+    if SessionMetadata.objects.filter(thread_id=session_id).update(codex_path=""):
+        ArchivedSessionTokenUsage.objects.filter(thread_id=session_id).delete()
+
+
+@operation("sessions/remember-rollout")
+def _remember_path(pk: int, path: str, archived: bool) -> None:
+    SessionMetadata.objects.filter(pk=pk, codex_path="").update(
+        codex_path=path, codex_archived=archived, codex_last_synced_at=timezone.now(),
+    )
+
+
+@operation("sessions/rollout-path")
+def _recorded_path(thread_id: str) -> str | None:
+    return SessionMetadata.objects.filter(thread_id=thread_id).values_list("codex_path", flat=True).first()
