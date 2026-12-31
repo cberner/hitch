@@ -26,16 +26,12 @@ from hitch.main.runtime.input_images import (
 )
 from hitch.main.sessions import agent_tasks, session_index
 from hitch.main.sessions.hitch_instructions import hitch_instructions_for_turn
-from hitch.main.sessions.message_intent import (
-    _message_intent,
-)
 from hitch.main.sessions.project_visibility import (
     _metadata_by_thread_id as _metadata_by_thread_id,
 )
 from hitch.main.sessions.prompt_history import remember_initial_prompt
 from hitch.main.sessions.session_settings import (
     _BARE_REPO_PROJECT_VALUE,
-    _PLAN_MODE_REASONING_EFFORT,
     _authenticated_user,
     _cached_models_and_settings,
     _effective_auto_pr_enabled,
@@ -150,11 +146,10 @@ def _posted_model_settings_override(
     *,
     default: SettingsValues,
     models_data: list[Any],
-    plan_mode: bool,
 ) -> tuple[SettingsValues, str | None]:
     raw_model = request.POST.get("model")
     raw_effort = request.POST.get("reasoning_effort")
-    if raw_model is None and raw_effort is None and not plan_mode:
+    if raw_model is None and raw_effort is None:
         return default, None
 
     posted_model = None if raw_model is None else raw_model.strip()
@@ -168,20 +163,19 @@ def _posted_model_settings_override(
     effort_changed = posted_effort is not None and (
         rendered_effort_value is None or posted_effort != rendered_effort_value
     )
-    if has_rendered_snapshot and not model_changed and not effort_changed and not plan_mode:
+    if has_rendered_snapshot and not model_changed and not effort_changed:
         return default, None
 
     model = posted_model if model_changed and posted_model is not None else default.model
-    # Outside Plan mode, a changed model makes its accompanying effort an
+    # A changed model makes its accompanying effort an
     # explicit pair, even when it matches the rendered snapshot or is blank.
     effort_is_explicit = effort_changed or (model_changed and posted_effort is not None)
     effort = default.reasoning_effort
-    if not plan_mode and effort_is_explicit and posted_effort is not None:
+    if effort_is_explicit and posted_effort is not None:
         effort = posted_effort
-    effective_effort = _PLAN_MODE_REASONING_EFFORT.value if plan_mode else effort
     if len(model) > _MODEL_MAX_LEN:
         return default, "model id is too long"
-    if len(effective_effort) > _REASONING_EFFORT_MAX_LEN:
+    if len(effort) > _REASONING_EFFORT_MAX_LEN:
         return default, "invalid reasoning effort"
     valid_efforts = set(
         _reasoning_effort_values(
@@ -189,9 +183,9 @@ def _posted_model_settings_override(
             current_effort=default.reasoning_effort,
         )
     )
-    if effective_effort and effective_effort not in valid_efforts:
+    if effort and effort not in valid_efforts:
         return default, "invalid reasoning effort"
-    compatibility_error = _validate_model_and_effort_against_models(model, effective_effort, models_data)
+    compatibility_error = _validate_model_and_effort_against_models(model, effort, models_data)
     if compatibility_error is not None:
         return default, compatibility_error
     return default._replace(model=model, reasoning_effort=effort), None
@@ -317,9 +311,9 @@ def _remember_repo_and_redirect(
 
 
 def _post_new_session(request: HttpRequest) -> HttpResponse:
-    intent = _message_intent(request)
-    prompt = intent.prompt
-    plan_mode = intent.plan_mode
+    if common._is_retired_plan_submission(request):
+        return HttpResponseBadRequest("Plan mode has been removed. Reload the page before sending.")
+    prompt = request.POST.get("prompt", "").strip()
     has_input_images = common._has_input_image_uploads(request)
     projects = shared.projects()
     target, target_error = _posted_new_session_target(request, projects)
@@ -354,7 +348,6 @@ def _post_new_session(request: HttpRequest) -> HttpResponse:
         request,
         default=default_settings,
         models_data=models_data,
-        plan_mode=plan_mode,
     )
     if model_settings_error is not None:
         return HttpResponseBadRequest(model_settings_error)
@@ -384,8 +377,6 @@ def _post_new_session(request: HttpRequest) -> HttpResponse:
     )
     if web_search_error is not None:
         return HttpResponseBadRequest(web_search_error)
-    if plan_mode and not settings.model:
-        return HttpResponseBadRequest("plan mode requires a model")
     if source_project is not None and source_project.auto_pull_enabled:
         try:
             repos_module.pull_default_branch_from_origin(source_project.repo_path)
@@ -424,10 +415,9 @@ def _post_new_session(request: HttpRequest) -> HttpResponse:
         "hitch_extra_instructions": hitch_instructions_for_turn(
             settings.hitch_extra_instructions,
             auto_pr_enabled=auto_pr_enabled,
-            plan_mode=plan_mode,
         ),
         "model": settings.model or None,
-        "reasoning_effort": None if plan_mode else settings.reasoning_effort or None,
+        "reasoning_effort": settings.reasoning_effort or None,
         "sandbox_policy": sandbox_policy or None,
         "approval_mode": settings.approval_mode,
     }
@@ -437,9 +427,7 @@ def _post_new_session(request: HttpRequest) -> HttpResponse:
         spawn_kwargs["web_search_mode"] = web_search_mode
     if settings.enable_memories:
         spawn_kwargs["enable_memories"] = True
-    if plan_mode:
-        spawn_kwargs["plan_mode"] = True
-    if auto_pr_enabled and not plan_mode and spawn_kwargs["hitch_extra_instructions"]:
+    if auto_pr_enabled and spawn_kwargs["hitch_extra_instructions"]:
         spawn_kwargs["agent_kind"] = agent_tasks.PR_PUBLISH_AGENT_KIND
         spawn_kwargs["user_message_index"] = 0
     input_images_owned = False

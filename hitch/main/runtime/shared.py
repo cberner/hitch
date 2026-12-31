@@ -62,7 +62,7 @@ def refresh(instance: CodexInstance) -> None:
 def start(
     thread_id: str, cwd: str, prompt: str, image_paths: list[str], developer_instructions: str,
     hitch_extra_instructions: str | None, enable_memories: bool, model: str, reasoning_effort: str,
-    sandbox_policy: str, approval_mode: str, web_search_mode: str, plan_mode: bool, agent_kind: str,
+    sandbox_policy: str, approval_mode: str, web_search_mode: str, agent_kind: str,
     user_message_index: int | None, events_dir: str,
 ) -> CodexInstance:
     if (
@@ -76,7 +76,7 @@ def start(
         enable_memories=enable_memories, model=model, reasoning_effort=reasoning_effort,
         sandbox_policy=sandbox_policy, approval_mode=approval_mode,
         approval_mode_live_editable=approval_mode in CodexInstance.LIVE_EDITABLE_APPROVAL_MODES,
-        web_search_mode=web_search_mode, plan_mode=plan_mode, events_path="", status=CodexInstance.STATUS_STARTING,
+        web_search_mode=web_search_mode, events_path="", status=CodexInstance.STATUS_STARTING,
         pid=0, agent_kind=agent_kind, user_message_index=user_message_index,
     )
     instance.events_path = str(Path(events_dir) / f"{instance.pk}.jsonl")

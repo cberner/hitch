@@ -51,7 +51,7 @@ class StageCache:
         stage = session_stage.stage_for_key(self.key)
         # PR and live-input stages depend on state outside the rollout's mtime.
         return stage if stage in (
-            session_stage.NEW, session_stage.PLAN, session_stage.IMPLEMENTATION, session_stage.QA,
+            session_stage.NEW, session_stage.IMPLEMENTATION, session_stage.QA,
         ) else None
 
 

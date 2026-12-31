@@ -57,8 +57,8 @@ space used by repetitive reasoning, command, file-change, and web-search activit
   is selected, until switching to Main agent or choosing Return to latest.
   Discovery or read failures show a retryable message without
   blocking the main conversation. Viewing agents never resumes their threads.
-- `ST-user-questions`: Blocking user input is available in ordinary Default
-  sessions as well as Plan mode. Pending questions remain answerable until
+- `ST-user-questions`: Blocking user input is available in ordinary
+  sessions. Pending questions remain answerable until
   the user responds or stops the worker; elapsed time must not supply an
   empty answer or resume the agent. Approval mode does not answer questions.
 - `ST-nonblocking-questions`: Honor Codex's `isBlocking` distinction. A
@@ -108,7 +108,7 @@ space used by repetitive reasoning, command, file-change, and web-search activit
   not acquire a Codex thread writer lease. Browser reads remain available
   before, during, and after a detached worker turn.
 - `ST-concurrent-message-start`: Recheck active workers after acquiring the
-  session lifecycle lock before starting any follow-up, Plan, review, or PR turn.
+  session lifecycle lock before starting any follow-up, review, or PR turn.
   If another worker has started and steering has not delivered the message,
   return a retryable conflict instead of launching a competing writer. Dispose
   of uploads owned by the rejected request.

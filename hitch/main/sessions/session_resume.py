@@ -266,9 +266,6 @@ def _metadata_resume_for_inactive_session(
             latest_token_usage=token_usage._cached_token_usage_numbers_for_rollout(
                 session_id, rollout_path
             ),
-            latest_collaboration_mode=rollout.latest_collaboration_mode_bounded(
-                rollout_path
-            ),
             latest_model_config=rollout.latest_model_config(rollout_path),
         )
     else:

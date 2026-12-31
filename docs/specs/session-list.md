@@ -28,7 +28,7 @@ Status: Implemented
   precedence over registered PR state, then valid cached rollout stages and
   transcript-derived stages. A replacement publication hides the prior PR until
   its own registration; historical and empty PR records supply no displayed PR.
-  Only New, Plan, Implementation, and QA caches with the current rollout mtime
+  Only New, Implementation, and QA caches with the current rollout mtime
   may be reused. PR and input-derived stages require current authoritative state.
   Partial detail history uses a valid cache or the bounded preview and its
   leading user-message context when current worker/input/PR state cannot resolve

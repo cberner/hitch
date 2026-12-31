@@ -869,34 +869,6 @@
         }
         .task-plan-explanation[hidden],
         .task-plan-list[hidden] { display: none; }
-        .plan-actions {
-            display: flex;
-            flex-wrap: wrap;
-            gap: 0.45rem;
-        }
-        .plan-actions form { margin: 0; }
-        .plan-actions button {
-            font: inherit;
-            font-size: 0.8rem;
-            font-weight: 600;
-            border: 1px solid var(--border-strong);
-            border-radius: var(--radius-sm);
-            background: var(--surface);
-            color: var(--text);
-            padding: 0.4rem 0.7rem;
-            cursor: pointer;
-        }
-        .plan-actions button:hover { background: var(--surface-2); }
-        .plan-actions form:first-child button {
-            background: var(--accent);
-            border-color: var(--accent);
-            color: var(--accent-fg);
-        }
-        .plan-actions form:first-child button:hover {
-            background: var(--accent-hover);
-            border-color: var(--accent-hover);
-        }
-
         .approval {
             display: flex;
             flex-direction: column;

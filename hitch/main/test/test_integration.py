@@ -13,16 +13,12 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from django.test import TestCase, override_settings, tag
+from django.test import TestCase, tag
 from django.urls import reverse
 from openai_codex import Codex, CodexConfig
 
 from hitch.main.models import CodexInstance
 from hitch.main.runtime import codex_pool
-from hitch.main.sessions.session_settings import (
-    _effective_sandbox_policy_for_cwd,
-    _stored_settings,
-)
 
 
 @contextmanager
@@ -51,7 +47,7 @@ class CodexPersistenceTests(TestCase):
                 return_value=SimpleNamespace(pid=1),
             ),
             patch("hitch.main.runtime.codex_pool.worker_is_alive", return_value=True),
-            patch("hitch.main.views.common._models_for_plan_mode_fallback", return_value=[]),
+            patch("hitch.main.views.common._models_for_session_detail", return_value=[]),
         ):
             instance = codex_pool.spawn_new_session(cwd=os.getcwd(), prompt="Hi")
             url = reverse("session", kwargs={"session_id": instance.thread_id})
@@ -168,52 +164,3 @@ class CodexIntegrationTests(TestCase):
 
         self.assertEqual(response.status_code, 200)
         self.assertContains(response, instance.thread_id)
-
-    def test_plan_approval_spawns_default_collaboration_worker(self) -> None:
-        """Plan approval must enqueue a default collaboration turn.
-
-        This exercises the real view and ``codex_pool._spawn_turn`` path, while
-        stubbing only the final detached subprocess launch. That is the boundary
-        where Hitch must preserve the SDK mode switch for the worker.
-        """
-        repo = os.getcwd()
-        with _fresh_codex_home():
-            with _start_codex() as codex:
-                thread = codex.thread_start(cwd=repo)
-                thread_id = thread.id
-                codex._client.thread_set_name(thread_id, "Plan approval integration")
-                expected_model = codex._client.thread_resume(thread_id).model
-
-            with (
-                tempfile.TemporaryDirectory(prefix="hitch-events-") as events_dir,
-                override_settings(CODEX_EVENTS_DIR=Path(events_dir)),
-                patch("hitch.main.repos.discover_repos", return_value=[Path(repo)]),
-                patch(
-                    "hitch.main.runtime.codex_pool._launch_worker_process",
-                    return_value=SimpleNamespace(pid=4321),
-                ) as mock_launch,
-            ):
-                response = self.client.post(
-                    reverse("send_message", kwargs={"session_id": thread_id}),
-                    data={
-                        "prompt": "Implement the plan.",
-                        "collaboration_mode": "default",
-                    },
-                )
-
-        self.assertEqual(response.status_code, 302)
-        instance = CodexInstance.objects.get(thread_id=thread_id)
-        self.assertEqual(instance.prompt, "Implement the plan.")
-        self.assertEqual(instance.cwd, repo)
-        self.assertEqual(instance.pid, 4321)
-        expected_sandbox = _effective_sandbox_policy_for_cwd(
-            _stored_settings(response.wsgi_request), repo
-        )
-        mock_launch.assert_called_once_with(
-            instance_id=instance.pk,
-            model=expected_model,
-            reasoning_effort=None,
-            sandbox_policy=expected_sandbox or None,
-            approval_mode="auto_review",
-            collaboration_mode="default",
-        )

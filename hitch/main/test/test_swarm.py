@@ -29,7 +29,7 @@ class SwarmTests(TestCase):
             CodexInstance.objects.create(
                 thread_id=name, cwd=project.repo_path, pid=0, events_path="/dev/null",
                 status=CodexInstance.STATUS_COMPLETED, model=name, approval_mode="deny_all",
-                sandbox_policy="workspaceWrite", plan_mode=True,
+                sandbox_policy="workspaceWrite",
             )
 
     def call(self, thread: str, tool: str, action: str, *, ok: bool = True, **kwargs: Any) -> dict[str, Any]:
@@ -157,7 +157,6 @@ class SwarmTests(TestCase):
             spawn.assert_called_once()
         worker = CodexInstance.objects.get(pk=spawn.call_args.kwargs["instance_id"])
         self.assertEqual((worker.thread_id, worker.agent_kind, worker.model), ("beta", "swarm_board", "beta"))
-        self.assertTrue(worker.plan_mode)
         self.assertNotIn("update 0", worker.prompt)
         args = {"action": "read", "board_id": key, "after_id": own}
         self.assertIn(json.dumps(args), worker.prompt)
@@ -392,7 +391,6 @@ class SwarmTests(TestCase):
         self.assertEqual(worker.model, "beta")
         self.assertEqual(worker.approval_mode, "deny_all")
         self.assertEqual(worker.sandbox_policy, "workspaceWrite")
-        self.assertTrue(worker.plan_mode)
         self.assertEqual(worker.prompt, "[Swarm DM from session Alpha (alpha)]\n\nReady?")
         self.assertIsNotNone(SwarmMessage.objects.get().delivered_at)
 

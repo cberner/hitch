@@ -68,8 +68,8 @@ and their optional delegation through Codex's native subagents.
 - `REVIEW-auto-guidance`: Auto-PR adds review and
   publication/watch context through the editable Hitch extra instructions in
   the original coding turn's developer instructions. The default guidance
-  completes the selected workflow in that turn and suppresses automatic work
-  in Plan mode. Clearing the setting disables added Hitch instructions.
+  completes the selected workflow in that turn. Clearing the setting disables
+  added Hitch instructions.
   Submitted user messages are not augmented. Hitch does not launch a follow-up
   turn or track a framework trigger.
 - `REVIEW-trigger-settings`: Automatic guidance runs under the original

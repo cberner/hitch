@@ -26,11 +26,10 @@ class StageResolutionTests(SimpleTestCase):
         pr = pr_display_state(SessionPullRequest(state={
             "pr_handoff": {"state": "closed", "url": "https://example.com/pr"},
         }), None)
-        worker = CodexInstance(agent_kind="", plan_mode=False)
+        worker = CodexInstance(agent_kind="")
         for active, waiting, expected in (
             (None, True, session_stage.AWAITING_INPUT),
             (worker, False, session_stage.IMPLEMENTATION),
-            (CodexInstance(plan_mode=True), False, session_stage.PLAN),
             (CodexInstance(agent_kind=agent_tasks.REVIEW_AGENT_KIND), False, session_stage.QA),
             (CodexInstance(agent_kind=agent_tasks.PR_WATCH_AGENT_KIND), False, session_stage.PR),
             (None, False, session_stage.DONE_CLOSED),
@@ -51,11 +50,11 @@ class StageResolutionTests(SimpleTestCase):
     def test_only_fresh_rollout_stages_can_replace_partial_history(self) -> None:
         for key, saved_mtime, current_mtime, expected in (
             ("new", 10, 10, session_stage.NEW),
-            ("plan", 10, 10, session_stage.PLAN),
+            ("plan", 10, 10, session_stage.IMPLEMENTATION),
             ("implementation", 10, 10, session_stage.IMPLEMENTATION),
             ("qa", 10, 10, session_stage.QA),
-            ("plan", 9, 10, session_stage.IMPLEMENTATION),
-            ("plan", 0, None, session_stage.IMPLEMENTATION),
+            ("qa", 9, 10, session_stage.IMPLEMENTATION),
+            ("qa", 0, None, session_stage.IMPLEMENTATION),
             ("done_closed", 10, 10, session_stage.IMPLEMENTATION),
             ("pr", 10, 10, session_stage.IMPLEMENTATION),
             ("awaiting_input", 10, 10, session_stage.IMPLEMENTATION),

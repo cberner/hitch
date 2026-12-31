@@ -47,7 +47,7 @@ class SessionStageTests(SimpleTestCase):
 
         self.assertEqual(stage, session_stage.QA)
 
-    def test_approval_declined_after_plan_stays_plan_stage(self) -> None:
+    def test_historical_plan_counts_as_activity(self) -> None:
         stage = session_stage.derive_stage(
             entries=[
                 {"kind": "user", "text": "Plan it"},
@@ -57,22 +57,7 @@ class SessionStageTests(SimpleTestCase):
             ],
         )
 
-        self.assertEqual(stage, session_stage.PLAN)
-
-    def test_trailing_commentary_after_plan_stays_plan_stage(self) -> None:
-        stage = session_stage.derive_stage(
-            entries=[
-                {"kind": "user", "text": "Plan it"},
-                {"kind": "plan", "text": "# Plan"},
-                {
-                    "kind": "agent",
-                    "text": "Let me know if you'd like changes.",
-                    "phase": "commentary",
-                },
-            ],
-        )
-
-        self.assertEqual(stage, session_stage.PLAN)
+        self.assertEqual(stage, session_stage.IMPLEMENTATION)
 
     def test_registered_pr_identity_sets_pr_stage(self) -> None:
         stage = session_stage.derive_stage(

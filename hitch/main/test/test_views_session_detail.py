@@ -1,4 +1,4 @@
-"""Session detail page, plan state, transcript trimming, and SSE stream tests."""
+"""Session detail page, transcript trimming, and SSE stream tests."""
 
 
 import json
@@ -29,7 +29,6 @@ from hitch.main.runtime import streaming
 from hitch.main.sessions import (
     entry_render,
     session_entry_display,
-    session_pr_plan,
     session_resume,
     session_stage_refresh,
 )
@@ -392,8 +391,9 @@ class SessionDetailFastPathTests(TestCase):
         self.assertContains(response, "Prompt 44")
         self.assertNotContains(response, "Prompt 0")
         self.assertContains(response, "data-history-all")
-        self.assertTrue(response.context["default_plan_mode"])
-        self.assertContains(response, "data-next-message-value>medium</span>")
+        self.assertNotContains(response, "Approve plan")
+        self.assertNotContains(response, "data-diff-open")
+        self.assertEqual(self.client.get(f"/sessions/{session_id}/diff/").status_code, 404)
         self.assertEqual(
             response.context["token_usage"],
             {"input": "80", "cached": "20", "output": "30"},
@@ -938,7 +938,7 @@ class SessionDetailFastPathTests(TestCase):
                 "hitch.main.runtime.rollout.session_detail_data",
                 side_effect=ValueError("unexpected rollout shape"),
             ),
-            patch("hitch.main.views.common._models_for_plan_mode_fallback", return_value=[]),
+            patch("hitch.main.views.common._models_for_session_detail", return_value=[]),
             patch(
                 "hitch.main.views.common._entries_for_with_source",
                 return_value=(sdk_entries, False),
@@ -1758,52 +1758,6 @@ class SessionDetailFastPathTests(TestCase):
         self.assertEqual(next_message["reasoning"], "high")
         self.assertEqual(client._client.thread_read.call_count, 3)
 
-    @patch("hitch.main.views.common.Codex")
-    def test_active_plan_config_does_not_inherit_older_rollout_effort(
-        self, mock_codex: MagicMock
-    ) -> None:
-        rollout_path = _make_rollout(
-            self,
-            [
-                _rollout_line(
-                    "turn_context",
-                    {"model": "gpt-5.5", "effort": "xhigh"},
-                ),
-            ],
-        )
-        SessionMetadata.objects.create(
-            thread_id="active-plan",
-            cwd="/repo",
-            codex_path=str(rollout_path),
-            codex_updated_at=datetime(2025, 1, 5, tzinfo=UTC),
-        )
-        CodexInstance.objects.create(
-            pid=os.getpid(),
-            thread_id="active-plan",
-            cwd="/repo",
-            prompt="plan this",
-            events_path="/tmp/active-plan-events.jsonl",
-            status=CodexInstance.STATUS_RUNNING,
-            model="gpt-5.6-sol",
-            plan_mode=True,
-        )
-        client = _setup_codex(mock_codex)
-        client._client.thread_read.return_value = SimpleNamespace(
-            model=None,
-            reasoning_effort=None,
-            thread=_session("active-plan", name="Active plan"),
-        )
-
-        with patch("hitch.main.runtime.codex_pool.worker_is_alive", return_value=True):
-            response = self.client.get(
-                reverse("session", kwargs={"session_id": "active-plan"})
-            )
-
-        self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.context["session_model"], "gpt-5.6-sol")
-        self.assertEqual(response.context["session_reasoning"], "medium")
-        client._client.thread_read.assert_called_once_with("active-plan", include_turns=True)
-
     @patch("hitch.main.caches._start_models_refresh_thread")
     @patch("hitch.main.views.common.Codex")
     def test_active_session_detail_renders_pending_when_resume_unavailable(
@@ -2038,42 +1992,6 @@ class PendingSessionResumeTests(SimpleTestCase):
         self.assertEqual(resumed.model, "gpt-5.5")
         self.assertEqual(resumed.reasoning_effort, "xhigh")
 
-
-class PendingPlanStateTests(TestCase):
-    def test_approval_declined_does_not_clear_pending_plan(self) -> None:
-        entries = [
-            {"kind": "user", "text": "Plan it"},
-            {"kind": "plan", "text": "# Plan"},
-            {"kind": "user", "text": "Try command"},
-            {"kind": "approval_declined", "detail": "git push"},
-        ]
-
-        self.assertTrue(session_pr_plan._entries_await_plan_approval(entries))
-
-    def test_only_latest_pending_plan_is_actionable(self) -> None:
-        entries = [
-            {"kind": "user", "text": "Plan it"},
-            {"kind": "plan", "text": "# Old Plan"},
-            {"kind": "user", "text": "Revise"},
-            {"kind": "plan", "text": "# Current Plan"},
-        ]
-
-        session_pr_plan._mark_pending_plan_actions(entries)
-
-        self.assertFalse(entries[1]["show_plan_actions"])
-        self.assertTrue(entries[3]["show_plan_actions"])
-
-    def test_agent_answer_clears_plan_actions(self) -> None:
-        entries = [
-            {"kind": "user", "text": "Plan it"},
-            {"kind": "plan", "text": "# Plan"},
-            {"kind": "user", "text": "Implement the plan"},
-            {"kind": "agent", "text": "Done"},
-        ]
-
-        session_pr_plan._mark_pending_plan_actions(entries)
-
-        self.assertFalse(entries[1]["show_plan_actions"])
 
 class ActiveTurnTrimTests(TestCase):
     def test_active_stream_ownership_requires_a_user_message_item(self) -> None:

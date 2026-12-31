@@ -4,7 +4,6 @@ import os
 import uuid
 from collections.abc import Iterable
 from contextlib import ExitStack
-from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -17,7 +16,7 @@ from django.shortcuts import redirect
 from django.views.decorators.http import require_http_methods
 from openai_codex.errors import InvalidRequestError
 
-from hitch.main import caches, repos
+from hitch.main import repos
 from hitch.main.models import (
     SessionMetadata,
 )
@@ -26,16 +25,9 @@ from hitch.main.runtime.db import run_ignoring_database_locks
 from hitch.main.runtime.input_images import (
     _limit_input_image_uploads,
 )
-from hitch.main.runtime.sdk_values import (
-    string_value,
-)
 from hitch.main.sessions import agent_tasks, turn_startup
 from hitch.main.sessions.execution_settings import RequestApproval
 from hitch.main.sessions.hitch_instructions import hitch_instructions_for_turn
-from hitch.main.sessions.message_intent import (
-    _message_intent,
-    _MessageIntent,
-)
 from hitch.main.sessions.project_visibility import (
     _metadata_by_thread_id as _metadata_by_thread_id,
 )
@@ -43,11 +35,9 @@ from hitch.main.sessions.session_approval import _parse_instance_id
 from hitch.main.sessions.session_entry_display import (
     _entries_for,
 )
-from hitch.main.sessions.session_pr_plan import (
-    _ROLLOUT_COLLABORATION_MODE_NOT_PROVIDED,
+from hitch.main.sessions.session_pr import (
     _auto_pr_enabled_for_session,
     _count_user_entries,
-    _thread_plan_mode_state,
 )
 from hitch.main.sessions.session_resume import (
     _locally_archived_active_rollout,
@@ -71,46 +61,6 @@ from hitch.main.sessions.settings_cookies import (
 from hitch.main.views import common
 
 logger = logging.getLogger(__name__)
-
-_PLAN_ACTION_APPROVE = "approve"
-
-_PLAN_ACTION_REVISE = "revise"
-
-_VALID_PLAN_ACTIONS = frozenset({"", _PLAN_ACTION_APPROVE, _PLAN_ACTION_REVISE})
-
-_DEFAULT_COLLABORATION_MODE = "default"
-
-
-@dataclass(frozen=True)
-class _MessageSubmission:
-    intent: _MessageIntent
-    collaboration_mode: str
-
-
-def _message_submission(
-    request: HttpRequest,
-) -> tuple[_MessageSubmission | None, str | None]:
-    intent = _message_intent(request)
-    if not intent.prompt and not common._has_input_image_uploads(request):
-        return None, "prompt is required"
-
-    collaboration_mode = request.POST.get("collaboration_mode", "").strip().lower()
-    plan_action = request.POST.get("plan_action", "").strip().lower()
-    if plan_action not in _VALID_PLAN_ACTIONS:
-        return None, "invalid plan action"
-    if plan_action == _PLAN_ACTION_APPROVE:
-        collaboration_mode = _DEFAULT_COLLABORATION_MODE
-        intent = intent._replace(plan_mode=False)
-    elif plan_action == _PLAN_ACTION_REVISE:
-        collaboration_mode = ""
-        intent = intent._replace(plan_mode=True)
-    if collaboration_mode and collaboration_mode != _DEFAULT_COLLABORATION_MODE:
-        return None, "invalid collaboration mode"
-    if collaboration_mode and intent.plan_mode and intent.explicit_plan_mode:
-        return None, "collaboration mode conflicts with plan mode"
-    if collaboration_mode:
-        intent = intent._replace(plan_mode=False)
-    return _MessageSubmission(intent, collaboration_mode), None
 
 
 def _metadata_cwd_is_disallowed(metadata: SessionMetadata | None) -> bool:
@@ -174,11 +124,11 @@ def _steer_instance_with_input_images(
 @_limit_input_image_uploads
 @require_http_methods(["POST"])
 def send_message(request: HttpRequest, session_id: str) -> HttpResponse:
-    submission, submission_error = _message_submission(request)
-    if submission is None:
-        return HttpResponseBadRequest(submission_error or "invalid message")
-    intent = submission.intent
-    prompt = intent.prompt
+    if common._is_retired_plan_submission(request):
+        return HttpResponseBadRequest("Plan mode has been removed. Reload the page before sending.")
+    prompt = request.POST.get("prompt", "").strip()
+    if not prompt and not common._has_input_image_uploads(request):
+        return HttpResponseBadRequest("prompt is required")
     # A plain form POST must also divert side questions before steering a worker.
     parts = prompt.split(maxsplit=1)
     if parts and parts[0].lower() == "/btw":
@@ -193,8 +143,6 @@ def send_message(request: HttpRequest, session_id: str) -> HttpResponse:
             question=parts[1] if len(parts) > 1 else "",
         )
         return redirect(url)
-    plan_mode = intent.plan_mode
-    collaboration_mode = submission.collaboration_mode
     run_ignoring_database_locks(
         lambda: reconciliation.reconcile_dead_for_thread(session_id),
         description="send-message dead-worker reconcile",
@@ -244,7 +192,7 @@ def send_message(request: HttpRequest, session_id: str) -> HttpResponse:
         # ``Thread.cwd`` is an ``AbsolutePathBuf`` pydantic RootModel, so unwrap
         # ``.root`` to get the underlying string the worker subprocess expects;
         # also accept a plain str so a future SDK schema change does not break us.
-        # Resolve the thread's state (entries, plan-mode, cwd, last model) to
+        # Resolve the thread's state (entries and cwd) to
         # decide how to spawn the turn. Prefer reading SessionMetadata + the
         # rollout file from disk: the detached worker resumes the thread itself
         # moments later, so a live ``thread_resume`` here only duplicates that
@@ -308,15 +256,9 @@ def send_message(request: HttpRequest, session_id: str) -> HttpResponse:
         resumed: Any
         thread: Any
         if metadata_resume is not None and common._thread_cwd(metadata_resume.thread):
-            used_disk_resume = True
-            resumed = metadata_resume
             thread = metadata_resume.thread
             thread_entries = list(metadata_resume.entries)
-            models_data = caches._cached_models_for_session_detail(
-                enable_memories=settings.enable_memories
-            )
         else:
-            used_disk_resume = False
             with app_server_pool.open_codex(
                 lambda: common.Codex(
                     config=codex_pool.app_server_config(
@@ -341,74 +283,6 @@ def send_message(request: HttpRequest, session_id: str) -> HttpResponse:
                     resumed = codex._client.thread_resume(session_id)
                 thread = resumed.thread
                 thread_entries = list(_entries_for(thread))
-                models_data = common._models_for_plan_mode_fallback(codex)
-        thread_plan_state = _thread_plan_mode_state(
-            session_id,
-            thread,
-            thread_entries,
-            active_instance=active_instance,
-            latest_collaboration_mode=(
-                resumed.rollout_data.latest_collaboration_mode
-                if used_disk_resume and resumed.rollout_data is not None
-                else _ROLLOUT_COLLABORATION_MODE_NOT_PROVIDED
-            ),
-        )
-        thread_awaits_plan_approval = thread_plan_state.awaiting_approval
-        if (
-            not collaboration_mode
-            and thread_plan_state.active
-            and not thread_awaits_plan_approval
-            and intent.explicit_plan_mode
-            and not plan_mode
-        ):
-            collaboration_mode = _DEFAULT_COLLABORATION_MODE
-        elif (
-            not collaboration_mode
-            and thread_plan_state.active
-            and (thread_awaits_plan_approval or not intent.explicit_plan_mode)
-        ):
-            plan_mode = True
-        elif not collaboration_mode and not intent.explicit_plan_mode:
-            plan_mode = False
-        if (
-            thread_awaits_plan_approval
-            and not collaboration_mode
-            and not intent.explicit_plan_mode
-            and prompt == common._PLAN_APPROVAL_PROMPT
-        ):
-            collaboration_mode = _DEFAULT_COLLABORATION_MODE
-            plan_mode = False
-        # A disk resume carries the thread's model/effort only when Hitch
-        # recorded a prior CodexInstance for it. For model-sensitive turns
-        # (plan or default collaboration) on threads Hitch never tracked --
-        # imported or CLI-created -- recover the thread's actual model with a
-        # one-off live resume, matching the old path that used the resumed model
-        # (and the live models catalog) in preference to the request's cookie.
-        # This also covers a cold (empty) models cache. Plain follow-ups never
-        # reach this and keep the disk fast path.
-        override_model = metadata.model if metadata is not None else ""
-        if (
-            used_disk_resume
-            and (plan_mode or collaboration_mode == _DEFAULT_COLLABORATION_MODE)
-            and not string_value(getattr(resumed, "model", None))
-            and not override_model
-        ):
-            with app_server_pool.open_codex(
-                lambda: common.Codex(
-                    config=codex_pool.app_server_config(
-                        enable_memories=settings.enable_memories
-                    )
-                )
-            ) as codex:
-                resumed = codex._client.thread_resume(session_id)
-                models_data = common._models_for_plan_mode_fallback(codex)
-        collaboration_model = (
-            (override_model or common._plan_mode_model_from_models(resumed, settings, models_data))
-            if plan_mode or collaboration_mode == _DEFAULT_COLLABORATION_MODE
-            else None
-        )
-        if plan_mode and not collaboration_model and not intent.explicit_plan_mode:
-            plan_mode = False
         cwd = common._thread_cwd(thread)
         if not cwd:
             raise _TurnRejectedError(HttpResponseBadRequest("thread has no cwd"))
@@ -453,18 +327,16 @@ def send_message(request: HttpRequest, session_id: str) -> HttpResponse:
             previous_web_search_mode
         )
         auto_pr_enabled = _auto_pr_enabled_for_session(session_id)
-        automatic_pr_available = auto_pr_enabled and not plan_mode
         spawn_kwargs: turn_startup.TurnOptions = {
             "cwd": cwd,
             "prompt": prompt,
             "hitch_extra_instructions": hitch_instructions_for_turn(
                 settings.hitch_extra_instructions,
-                auto_pr_enabled=automatic_pr_available,
-                plan_mode=plan_mode,
+                auto_pr_enabled=auto_pr_enabled,
             ),
             "sandbox_policy": sandbox_policy or None,
         }
-        if automatic_pr_available and spawn_kwargs["hitch_extra_instructions"]:
+        if auto_pr_enabled and spawn_kwargs["hitch_extra_instructions"]:
             spawn_kwargs["agent_kind"] = agent_tasks.PR_PUBLISH_AGENT_KIND
             spawn_kwargs["user_message_index"] = _count_user_entries(thread_entries)
         if input_image_paths:
@@ -475,22 +347,6 @@ def send_message(request: HttpRequest, session_id: str) -> HttpResponse:
             spawn_kwargs["developer_instructions"] = developer_instructions
         if settings.enable_memories:
             spawn_kwargs["enable_memories"] = True
-        if plan_mode:
-            if not collaboration_model:
-                raise _TurnRejectedError(
-                    HttpResponseBadRequest("plan mode requires a model")
-                )
-            spawn_kwargs["model"] = collaboration_model
-            spawn_kwargs["plan_mode"] = True
-        elif collaboration_mode == _DEFAULT_COLLABORATION_MODE:
-            if not collaboration_model:
-                raise _TurnRejectedError(
-                    HttpResponseBadRequest(
-                        "default collaboration mode requires a model"
-                    )
-                )
-            spawn_kwargs["model"] = collaboration_model
-            spawn_kwargs["collaboration_mode"] = collaboration_mode
         startup.spawn(approval=RequestApproval(settings.approval_mode), **spawn_kwargs)
         # Ownership transfers the moment the spawn succeeds (matching
         # new_session): any bookkeeping failure after this point must not

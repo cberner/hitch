@@ -92,7 +92,6 @@ class SessionHistoryPageTests(TestCase):
         self.assertEqual([entry["text"] for entry in full], [prompt, "Looking now", "Done"])
         detail = rollout.session_detail_data(path)
         assert detail is not None
-        self.assertEqual(detail.latest_collaboration_mode, "plan")
 
     def test_oversized_completed_messages_preserve_active_boundary_and_phase(self) -> None:
         prompt = "Large prompt " * 6000
@@ -767,68 +766,6 @@ class IterEntriesTests(TestCase):
         self.assertEqual(entries[-1]["kind"], "plan")
         self.assertEqual(entries[-1]["text"], plan)
 
-    def test_markdown_proposed_plan_after_plan_mode_session_renders_plan(self) -> None:
-        initial_plan = "# Initial Plan\n\nStart here."
-        plan = "# Revised Plan\n\nUse the replacement plan block."
-        tagged_plan = f"<proposed_plan>\n{plan}\n</proposed_plan>"
-        path = self._make(
-            [
-                _line("turn_context", {"collaboration_mode": {"mode": "plan"}}),
-                _line("event_msg", {"type": "user_message", "message": "Plan it"}),
-                _line(
-                    "response_item",
-                    {
-                        "type": "message",
-                        "role": "assistant",
-                        "content": [
-                            {
-                                "type": "output_text",
-                                "text": (
-                                    f"<proposed_plan>\n{initial_plan}\n"
-                                    "</proposed_plan>"
-                                ),
-                            }
-                        ],
-                        "phase": "final_answer",
-                    },
-                ),
-                _line("turn_context", {"collaboration_mode": {"mode": "default"}}),
-                _line(
-                    "event_msg",
-                    {"type": "user_message", "message": "Revise it"},
-                ),
-                _line(
-                    "event_msg",
-                    {
-                        "type": "agent_message",
-                        "message": tagged_plan,
-                        "phase": "final_answer",
-                    },
-                ),
-                _line(
-                    "response_item",
-                    {
-                        "type": "message",
-                        "role": "assistant",
-                        "content": [{"type": "output_text", "text": tagged_plan}],
-                        "phase": "final_answer",
-                    },
-                ),
-            ]
-        )
-
-        entries = list(rollout.iter_entries(path))
-
-        self.assertEqual(
-            [(entry["kind"], entry["text"]) for entry in entries],
-            [
-                ("user", "Plan it"),
-                ("plan", initial_plan),
-                ("user", "Revise it"),
-                ("plan", plan),
-            ],
-        )
-
     def test_literal_proposed_plan_example_after_plan_mode_discussion_stays_agent(
         self,
     ) -> None:
@@ -870,45 +807,7 @@ class IterEntriesTests(TestCase):
         self.assertEqual(entries[-1]["kind"], "agent")
         self.assertEqual(entries[-1]["text"], text)
 
-    def test_plan_mode_stays_active_until_approval(self) -> None:
-        text = "<proposed_plan>\n# Plan\n\nImplement it.\n</proposed_plan>"
-        path = self._make(
-            [
-                _line("event_msg", {"type": "user_message", "message": "Plan it"}),
-                _line(
-                    "event_msg",
-                    {"type": "task_started", "collaboration_mode_kind": "plan"},
-                ),
-                _line(
-                    "event_msg",
-                    {
-                        "type": "agent_message",
-                        "message": "No plan this time.",
-                        "phase": "final_answer",
-                    },
-                ),
-                _line(
-                    "event_msg",
-                    {"type": "user_message", "message": "Turn that into a plan."},
-                ),
-                _line(
-                    "response_item",
-                    {
-                        "type": "message",
-                        "role": "assistant",
-                        "content": [{"type": "output_text", "text": text}],
-                        "phase": "final_answer",
-                    },
-                ),
-            ]
-        )
-
-        entries = list(rollout.iter_entries(path))
-
-        self.assertEqual(entries[-1]["kind"], "plan")
-        self.assertEqual(entries[-1]["text"], "# Plan\n\nImplement it.")
-
-    def test_approval_turn_treats_proposed_plan_markup_as_agent_text(self) -> None:
+    def test_historical_mode_does_not_change_proposed_plan_markup(self) -> None:
         text = "<proposed_plan>\n# XML Example\n\nliteral example\n</proposed_plan>"
         path = self._make(
             [
@@ -948,11 +847,12 @@ class IterEntriesTests(TestCase):
         entries = list(rollout.iter_entries(path))
         plan_entries = [entry for entry in entries if entry["kind"] == "plan"]
 
-        self.assertEqual(len(plan_entries), 1)
+        self.assertEqual(plan_entries, [])
+        self.assertIn("Do it", entries[1]["text"])
         self.assertEqual(entries[-1]["kind"], "agent")
         self.assertEqual(entries[-1]["text"], text)
 
-    def test_default_mode_turn_exits_active_plan_mode_without_approval(self) -> None:
+    def test_literal_plan_markup_remains_agent_text_after_mode_change(self) -> None:
         text = "<proposed_plan>\n# Plan\n\nImplement it.\n</proposed_plan>"
         path = self._make(
             [
@@ -987,45 +887,6 @@ class IterEntriesTests(TestCase):
 
         self.assertEqual(entries[-1]["kind"], "agent")
         self.assertEqual(entries[-1]["text"], text)
-
-    def test_plan_request_after_active_plan_mode_renders_pending_plan(self) -> None:
-        text = "<proposed_plan>\n# Plan\n\nImplement it.\n</proposed_plan>"
-        path = self._make(
-            [
-                _line("turn_context", {"collaboration_mode": {"mode": "plan"}}),
-                _line("event_msg", {"type": "user_message", "message": "Plan it"}),
-                _line(
-                    "event_msg",
-                    {
-                        "type": "agent_message",
-                        "message": "No proposed plan yet.",
-                        "phase": "final_answer",
-                    },
-                ),
-                _line("turn_context", {"collaboration_mode": {"mode": "default"}}),
-                _line(
-                    "event_msg",
-                    {
-                        "type": "user_message",
-                        "message": "Give me the plan and I'll approve it",
-                    },
-                ),
-                _line(
-                    "response_item",
-                    {
-                        "type": "message",
-                        "role": "assistant",
-                        "content": [{"type": "output_text", "text": text}],
-                        "phase": "final_answer",
-                    },
-                ),
-            ]
-        )
-
-        entries = list(rollout.iter_entries(path))
-
-        self.assertEqual(entries[-1]["kind"], "plan")
-        self.assertEqual(entries[-1]["text"], "# Plan\n\nImplement it.")
 
     def test_malformed_agent_response_messages_are_ignored(self) -> None:
         path = self._make(
@@ -1381,7 +1242,6 @@ class CompletedThreadItemTests(TestCase):
             [(e["kind"], e["text"]) for e in entries],
             [("user", "Plan the work"), ("agent", "Here is my plan."), ("plan", plan)],
         )
-        self.assertIsNotNone(rollout.pending_plan_entry(entries))
 
     def test_compaction_task_summary_is_not_a_reply(self) -> None:
         entries = self._entries(

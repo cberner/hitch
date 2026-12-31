@@ -118,7 +118,7 @@
                       data-next-message-item
                       data-setting="{{ item.label }}">
                     <span class="next-message-label">{{ item.label }}</span>
-                    <span class="next-message-value" data-next-message-value>{% if default_plan_mode %}{{ item.plan_value }}{% else %}{{ item.value }}{% endif %}</span>
+                    <span class="next-message-value" data-next-message-value>{{ item.value }}</span>
                 </span>
                 {% endfor %}
             </p>

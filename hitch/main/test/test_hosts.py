@@ -280,7 +280,7 @@ class HostTests(TestCase):
             session_index.mark_synced(archived=False, complete=True)
             self.remote = SessionMetadata.objects.create(
                 thread_id="remote", project=self.project, cwd="/work", codex_path="/same/file",
-                codex_updated_at=timezone.now(), derived_stage="plan", derived_stage_source_mtime_ns=123,
+                codex_updated_at=timezone.now(), derived_stage="qa", derived_stage_source_mtime_ns=123,
             )
             self.worker = CodexInstance.objects.create(
                 thread_id="remote", pid=999999, cwd="/work", events_path="/same/events",
@@ -436,7 +436,7 @@ class HostTests(TestCase):
             self.assertTrue(row["stage"]["executing"])
             CodexInstance.all_hosts.update(status="completed")
             session_stage_refresh._attach_session_stage_context([row])
-            self.assertEqual(row["stage"]["key"], "plan")
+            self.assertEqual(row["stage"]["key"], "qa")
             host_refresh._publish_snapshots()
             stat.assert_not_called()
 
