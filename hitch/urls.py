@@ -95,7 +95,6 @@ urlpatterns = [
     ),
     path("sessions/<str:session_id>/", session_detail.session, name="session"),
     path("sessions/<str:session_id>/images/<slug:key>/", session_detail.session_image, name="session_image"),
-    path("sessions/<str:session_id>/diff/", session_detail.session_diff, name="session_diff"),
     path(
         "sessions/<str:session_id>/command/", session_detail.session_command, name="session_command",
     ),

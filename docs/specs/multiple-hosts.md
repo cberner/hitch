@@ -41,7 +41,7 @@ only the authenticated central HTTP API. Remote daemons need no inbound port.
   validates options, pulls, creates worktrees and starts workers locally.
   Side questions and debug links open on the originating host.
 - `HOST-owner` A thread belongs to its original host. Its daemon handles
-  transcript and image reads, session actions, diffs, streaming, steering,
+  transcript and image reads, session actions, streaming, steering,
   approval and model changes, PR follow-ups, worker recovery and cleanup.
   Browser approval and structured input responses update shared rows.
   Daemons claim browser requests once by HTTP long polling. If no work is
