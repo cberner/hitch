@@ -12,7 +12,7 @@ from hitch.main.repos import AutoPullError, AutoPullResult
 from hitch.main.runtime.codex_tools import (
     ToolContext,
     handle_dynamic_tool_call,
-    registered_dynamic_tool_specs,
+    mcp_tools,
 )
 from hitch.main.sessions import agent_tasks
 from hitch.main.test.support import _make_project
@@ -312,10 +312,10 @@ class PrWatchToolTests(TestCase):
         self.assertFalse(SessionPullRequest.objects.exists())
 
     def test_registered_pr_actions(self) -> None:
-        specs = registered_dynamic_tool_specs()
+        specs = mcp_tools()
         self.assertFalse({"watch_pr", "unwatch_pr"} & {spec["name"] for spec in specs})
         spec = next(spec for spec in specs if spec["name"] == "pr")
-        self.assertEqual(spec["namespace"], "hitch")
+        self.assertNotIn("namespace", spec)
         self.assertEqual(spec["inputSchema"]["required"], ["action", "url"])
         self.assertEqual(spec["inputSchema"]["properties"]["action"]["enum"], ["get", "cached", "watch", "unwatch"])
         for args in ({"url": _PR_URL}, {"action": "watch"}, {"action": "wait", "url": _PR_URL},

@@ -1013,7 +1013,6 @@ class SendMessageViewTests(TestCase):
                     **expected_options,
                 )
 
-    @patch("hitch.main.views.messages.thread_has_dynamic_tool", return_value=True)
     @patch("hitch.main.repos.discover_repos", return_value=[Path("/repo")])
     @patch("hitch.main.runtime.codex_pool._spawn_turn")
     @patch("hitch.main.views.common.Codex")
@@ -1022,7 +1021,6 @@ class SendMessageViewTests(TestCase):
         mock_codex: MagicMock,
         mock_spawn: MagicMock,
         _mock_discover: MagicMock,
-        _mock_has_watch_tool: MagicMock,
     ) -> None:
         self._patch_codex(mock_codex)
         project = _make_project(extra_system_prompt="Use project fixtures.")
@@ -1163,13 +1161,8 @@ class SendMessageViewTests(TestCase):
     @patch("hitch.main.repos.discover_repos")
     @patch("hitch.main.runtime.codex_pool._spawn_turn")
     @patch("hitch.main.views.common.Codex")
-    @patch(
-        "hitch.main.views.messages.thread_has_dynamic_tool",
-        return_value=True,
-    )
     def test_plan_routing_to_spawn_matrix(
         self,
-        _mock_has_watch_tool: MagicMock,
         mock_codex: MagicMock,
         mock_spawn: MagicMock,
         mock_discover: MagicMock,
@@ -1402,39 +1395,19 @@ class SendMessageViewTests(TestCase):
                 self.assertEqual(response.status_code, 302)
                 self._assert_follow_up_spawn(mock_spawn, **expected)
 
-    @patch(
-        "hitch.main.views.messages.thread_has_dynamic_tool",
-        return_value=False,
-    )
     @patch("hitch.main.repos.discover_repos", return_value=[Path("/repo")])
     @patch("hitch.main.runtime.codex_pool._spawn_turn")
     @patch("hitch.main.views.common.Codex")
-    def test_auto_pr_follow_up_stays_ordinary_without_watch_tool(
-        self,
-        mock_codex: MagicMock,
-        mock_spawn: MagicMock,
-        _mock_discover: MagicMock,
-        mock_has_watch_tool: MagicMock,
+    def test_auto_pr_follow_up_uses_mcp_without_persisted_tools(
+        self, mock_codex: MagicMock, mock_spawn: MagicMock, _mock_discover: MagicMock,
     ) -> None:
-        SessionMetadata.objects.create(
-            thread_id="abc",
-            cwd="/repo",
-            auto_pr_enabled=True,
-        )
+        SessionMetadata.objects.create(thread_id="abc", cwd="/repo", auto_pr_enabled=True)
         self._patch_codex(mock_codex)
-
-        for missing in ("watch_pr", "unwatch_pr"):
-            with self.subTest(missing=missing):
-                mock_has_watch_tool.reset_mock()
-                mock_spawn.reset_mock()
-                mock_has_watch_tool.side_effect = lambda _thread, *, namespace, name, m=missing: name not in ("pr", m)
-                response = self.client.post(
-                    reverse("send_message", kwargs={"session_id": "abc"}),
-                    data={"prompt": "follow-up"},
-                )
-                self.assertEqual(response.status_code, 302)
-                self._assert_follow_up_spawn(mock_spawn)
-                mock_has_watch_tool.assert_any_call("abc", namespace="hitch", name=missing)
+        response = self.client.post(
+            reverse("send_message", kwargs={"session_id": "abc"}), data={"prompt": "follow-up"},
+        )
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(mock_spawn.call_args.kwargs["agent_kind"], "pr_publish")
 
     @patch("hitch.main.repos.discover_repos")
     @patch("hitch.main.runtime.codex_pool._spawn_turn")

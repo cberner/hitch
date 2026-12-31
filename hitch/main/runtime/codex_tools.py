@@ -1,4 +1,4 @@
-"""Hitch dynamic tools exposed to Codex app-server sessions."""
+"""Hitch MCP tools and compatibility with persisted Codex dynamic tools."""
 
 from __future__ import annotations
 
@@ -13,9 +13,15 @@ from openai_codex import Codex
 from openai_codex.errors import InvalidRequestError
 
 from hitch.main import swarm
+from hitch.main.models import CodexInstance
 from hitch.main.runtime import quota_watch, session_tool
 from hitch.main.sessions import agent_status, session_index
-from hitch.main.sessions.agent_tasks import PR_AGENT_KINDS, PR_PUBLISH_AGENT_KIND, PR_WATCH_AGENT_KIND
+from hitch.main.sessions.agent_tasks import (
+    PR_AGENT_KINDS,
+    PR_PUBLISH_AGENT_KIND,
+    PR_WATCH_AGENT_KIND,
+    SWARM_AGENT_KINDS,
+)
 from hitch.main.workflows import pr_tracking, pr_watch
 from hitch.main.workflows.gh_observations import _pr_handoff_from_github_url
 from hitch.main.workflows.pr_handoff import _compact_pr_handoff, _pr_handoff_is_terminal
@@ -63,17 +69,54 @@ def is_dynamic_tool_call(method: str) -> bool:
     return method == _TOOL_CALL_METHOD
 
 
-def registered_dynamic_tool_specs() -> list[dict[str, Any]]:
-    return [
-        {
-            "namespace": tool.namespace,
-            "name": tool.name,
-            "description": tool.description,
-            "inputSchema": tool.input_schema,
-            "deferLoading": False,
-        }
+def worker_context(
+    instance: CodexInstance,
+    cancelled: Callable[[], bool],
+    on_response_sent: Callable[[Callable[[], None]], None] | None,
+) -> ToolContext:
+    return ToolContext(
+        cwd=instance.cwd, thread_id=instance.thread_id, instance_id=instance.pk,
+        agent_kind="" if instance.agent_kind in SWARM_AGENT_KINDS else instance.agent_kind,
+        user_message_index=instance.user_message_index, cancel_requested=cancelled,
+        on_response_sent=on_response_sent, enable_memories=instance.enable_memories,
+        web_search_mode=instance.web_search_mode or None,
+    )
+
+
+def mcp_tools() -> list[dict[str, Any]]:
+    tools = [
+        {"name": tool.name, "description": tool.description, "inputSchema": tool.input_schema}
         for tool in _TOOLS.values()
     ]
+    # Codex can cache the original MCP inventory throughout an active turn.
+    tools.append({
+        "name": "tools",
+        "description": (
+            "After a Hitch upgrade, call with no arguments to refresh the catalog. "
+            "Call a new or changed Hitch tool by passing its name and arguments."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {"name": {"type": "string"}, "arguments": {"type": "object"}},
+            "additionalProperties": False,
+        },
+    })
+    return tools
+
+
+def mcp_call(name: str, arguments: Any, context: ToolContext) -> dict[str, Any]:
+    if name == "tools" and isinstance(arguments, dict):
+        if not arguments:
+            return {"content": [{"type": "text", "text": json.dumps(mcp_tools())}]}
+        if set(arguments) == {"name", "arguments"}:
+            name, arguments = arguments["name"], arguments["arguments"]
+    if not isinstance(name, str) or (_HITCH_NAMESPACE, name) not in _TOOLS:
+        return {"isError": True, "content": [{"type": "text", "text": "Unknown Hitch tool"}]}
+    response = handle_dynamic_tool_call({"tool": name, "arguments": arguments}, context)
+    return {
+        "isError": not response["success"],
+        "content": [{"type": "text", "text": item["text"]} for item in response["contentItems"]],
+    }
 
 
 def handle_dynamic_tool_call(params: dict[str, Any] | None, context: ToolContext) -> dict[str, Any]:

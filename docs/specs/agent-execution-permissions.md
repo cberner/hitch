@@ -14,8 +14,8 @@ Define how Hitch controls local Codex execution and escalation approvals.
 - Approval mode: How Hitch resolves Codex escalation requests.
 - Escalation: A Codex request for Hitch to approve, decline, cancel, or amend a command/file-change decision.
 - User session: A user-visible Codex session.
-- Session-scoped tool: An immutable dynamic tool registered on a visible coding
-  session.
+- Session-scoped tool: A Hitch tool bound to the active worker and its
+  coding session. See [session tools](session-tools.md).
 
 ## 2. Goals and Non-Goals
 

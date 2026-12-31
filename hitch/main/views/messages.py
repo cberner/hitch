@@ -60,7 +60,6 @@ from hitch.main.sessions.session_resume import (
     _session_detail_metadata,
     _thread_resume_archived_error,
     _unarchive_session_for_turn,
-    thread_has_dynamic_tool,
 )
 from hitch.main.sessions.session_settings import (
     _effective_sandbox_policy_for_cwd,
@@ -454,17 +453,7 @@ def send_message(request: HttpRequest, session_id: str) -> HttpResponse:
             previous_web_search_mode
         )
         auto_pr_enabled = _auto_pr_enabled_for_session(session_id)
-        automatic_pr_available = bool(
-            auto_pr_enabled
-            and not plan_mode
-            and (
-                thread_has_dynamic_tool(session_id, namespace="hitch", name="pr")
-                or all(
-                    thread_has_dynamic_tool(session_id, namespace="hitch", name=name)
-                    for name in ("watch_pr", "unwatch_pr")
-                )
-            )
-        )
+        automatic_pr_available = auto_pr_enabled and not plan_mode
         spawn_kwargs: turn_startup.TurnOptions = {
             "cwd": cwd,
             "prompt": prompt,

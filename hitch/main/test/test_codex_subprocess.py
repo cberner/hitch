@@ -401,7 +401,8 @@ class SpawnNewSessionTests(TestCase):
             {
                 reconciliation._APP_SERVER_DEPLOYMENT_ENV: (
                     reconciliation._app_server_deployment_id()
-                )
+                ),
+                "DJANGO_SECRET_KEY": "",
             },
         )
 
@@ -441,8 +442,7 @@ class SpawnNewSessionTests(TestCase):
         self.assertEqual(payload["cwd"], "/repo")
         self.assertIsNone(payload["developerInstructions"])
         self.assertIsNone(payload["model"])
-        self.assertEqual(payload["dynamicTools"][0]["namespace"], "hitch")
-        self.assertEqual(payload["dynamicTools"][0]["name"], "message_board")
+        self.assertNotIn("dynamicTools", payload)
         codex._client.thread_set_name.assert_called_once_with("thread-abc", "hi")
         codex._client.thread_read.assert_called_once_with("thread-abc", include_turns=True)
         # Worker subprocess only receives the row id and (when set) the
@@ -4705,8 +4705,9 @@ class CodexWorkerCommandTests(TestCase):
             codex_ctx._client.request.assert_not_called()
             codex_ctx.thread_resume.assert_called_once_with("thread-1")
             config = mock_codex.call_args.kwargs["config"]
+            self.assertTrue(config.config_overrides[-1].startswith("mcp_servers.hitch="))
             self.assertEqual(
-                config.config_overrides,
+                config.config_overrides[:-1],
                 ("features.memories=false", "features.default_mode_request_user_input=true",
                  "features.step_model_switching=true"),
             )
@@ -5081,7 +5082,7 @@ class CodexWorkerCommandTests(TestCase):
         )
         config = mock_codex.call_args.kwargs["config"]
         self.assertEqual(
-            config.config_overrides,
+            config.config_overrides[:-1],
             ("features.memories=false", "features.default_mode_request_user_input=true",
              "features.step_model_switching=true"),
         )

@@ -8,9 +8,10 @@ from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from queue import Empty, Full, Queue
 from threading import Condition
-from typing import Any
+from typing import Any, override
 
 from django.conf import settings
+from django.contrib.auth.middleware import AuthenticationMiddleware
 from django.db.models import Count
 from django.http import HttpRequest, HttpResponse, HttpResponseBase, JsonResponse, StreamingHttpResponse
 from django.urls import Resolver404, resolve, reverse
@@ -288,15 +289,12 @@ def _forward(request: HttpRequest, owner: str) -> HttpResponseBase:
     return response
 
 
-class ForwardedUser:
+class ForwardedUser(AuthenticationMiddleware):
     """Authenticate browser requests once at the central origin."""
 
-    def __init__(self, get_response: Callable[[HttpRequest], HttpResponseBase]):
-        self.get_response = get_response
-
-    def __call__(self, request: HttpRequest) -> HttpResponseBase:
+    @override
+    def process_request(self, request: HttpRequest) -> None:
         from django.contrib.auth.models import AnonymousUser, User
 
         user = request.META.get("hitch.user")
         request.user = User(pk=user[0], username=user[1]) if user else AnonymousUser()
-        return self.get_response(request)

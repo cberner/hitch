@@ -24,8 +24,8 @@ git worktrees isolate agent edits under `~/.hitch/worktrees`.
 ### Components of `hitch.main`
 
 - `runtime/` -- the Codex worker/app-server runtime: `codex_pool` (worker
-  spawning, app-server pooling, reconciliation), `codex_tools` (dynamic Hitch
-  tools), `streaming` (SSE),
+  spawning, app-server pooling, reconciliation), `codex_tools` (Hitch tools),
+  `mcp_server` and `mcp_stdio` (session-scoped MCP), `streaming` (SSE),
   `rollout`/`rollout_state` (rollout-file reading), `codex_events`,
   `disk_cleanup`, periodic maintenance, and process/host infrastructure.
 - `workflows/` -- PR watching, `gh` CLI integration, PR handoff, and stage tracking.
@@ -55,6 +55,27 @@ git worktrees isolate agent edits under `~/.hitch/worktrees`.
 
 [Deploy a daemon on each host](docs/multiple-hosts.md) to share projects, sessions,
 Swarm and usage through one HTTP API. SQLite stays on the central server.
+
+## Upgrading session tools
+
+Each Hitch worker configures a private `hitch` MCP server for its Codex
+app-server. No global Codex config, TCP port or proxy rule is needed. The
+server or daemon on the execution host handles calls over a local Unix
+socket. Keep its Hitch home and deployment path stable across upgrades.
+
+On the first rollout, existing sessions get MCP on their next turn.
+Workers already running the old code must finish their current turn first.
+For later tool upgrades, restart the Hitch service on the execution host.
+An open MCP client sends subsequent calls to the new handlers and receives
+a catalog change notification. A call interrupted by a restart may already
+have committed. Check its result before retrying.
+
+If Codex caches tool schemas during a turn, ask the agent to call
+`hitch.tools` with `{}` to see the new catalog. It can use a new or updated
+tool immediately through the same helper, for example with
+`{"name":"status","arguments":{"bullets":["Testing the upgrade"]}}`.
+The next turn discovers current tools by name. Legacy dynamic tools
+remain available on threads that already registered them.
 
 ## Local development
 

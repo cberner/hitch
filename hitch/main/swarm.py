@@ -1,4 +1,4 @@
-"""Project-scoped session communication through Hitch dynamic tools."""
+"""Project-scoped session communication through Hitch tools."""
 
 from typing import Any
 

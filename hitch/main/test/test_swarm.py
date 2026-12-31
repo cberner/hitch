@@ -11,7 +11,7 @@ from django.urls import reverse
 from hitch.main.management.commands import codex_worker
 from hitch.main.models import CodexInstance, Project, SessionMetadata, SessionPullRequest, SwarmMessage
 from hitch.main.runtime import codex_pool, streaming, swarm_delivery
-from hitch.main.runtime.codex_tools import ToolContext, handle_dynamic_tool_call, registered_dynamic_tool_specs
+from hitch.main.runtime.codex_tools import ToolContext, handle_dynamic_tool_call, mcp_tools
 from hitch.main.sessions.session_index import update_cached_name
 from hitch.main.test.support import _seed_cookies
 
@@ -43,9 +43,9 @@ class SwarmTests(TestCase):
         return data
 
     def test_registration_and_validation(self) -> None:
-        names = {tool["name"] for tool in registered_dynamic_tool_specs()}
+        names = {tool["name"] for tool in mcp_tools()}
         self.assertTrue({"message_board", "dm"} <= names)
-        board = next(tool for tool in registered_dynamic_tool_specs() if tool["name"] == "message_board")
+        board = next(tool for tool in mcp_tools() if tool["name"] == "message_board")
         self.assertTrue({"subscribe", "unsubscribe"} <= set(board["inputSchema"]["properties"]["action"]["enum"]))
         self.assertNotIn("propose_session", names)
         with patch("hitch.main.runtime.codex_tools.connection.close") as close:
@@ -63,7 +63,7 @@ class SwarmTests(TestCase):
         self.call("alpha", "message_board", "list", ok=False)
 
     def test_status_replaces_clears_and_follows_watch_across_surfaces(self) -> None:
-        spec = next(tool for tool in registered_dynamic_tool_specs() if tool["name"] == "status")
+        spec = next(tool for tool in mcp_tools() if tool["name"] == "status")
         self.assertNotIn("maxItems", spec["inputSchema"]["properties"]["bullets"])
         context = ToolContext(thread_id="alpha", cwd="/repo")
 

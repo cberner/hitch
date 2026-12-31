@@ -4,23 +4,36 @@ Status: Implemented
 
 ## 1. Overview
 
-Hitch exposes immutable, thread-scoped dynamic tools. Coding sessions receive
-the same tool set; retired background roles are removed.
+Hitch provides session-scoped tools through the `hitch` MCP server. Each
+detached worker configures it before resuming Codex, including when a
+thread predates the tool. Hitch does not edit persisted Codex registrations.
 
 ## 2. Requirements
 
-- `SESSIONTOOLS-status` New sessions register `hitch.status` with a required
+- `SESSIONTOOLS-mcp` Serve the current tool catalog and calls on the
+  execution host. Bind each call to the active worker and its thread.
+  Resolve the role, checkout and project from trusted state. Reject calls
+  from a different thread, interrupted worker or finished turn. Keep
+  deployment credentials out of MCP configuration. A failed connection
+  must never replay a tool call.
+- `SESSIONTOOLS-refresh` After the local service restarts, an existing MCP
+  connection reaches the upgraded handlers and receives a tool list change
+  notification. `hitch.tools` with no arguments returns the current catalog.
+  To use a changed tool during a turn with a cached catalog, pass its
+  `name` and `arguments` to `hitch.tools`. Enforce the same permissions,
+  argument checks and delivery semantics as a direct invocation. Each new
+  turn discovers the current named tools. Keep old dynamic tools working
+  for threads that have them. Do not register new dynamic tools.
+- `SESSIONTOOLS-status` Sessions expose `hitch.status` with a required
   `bullets` list of plain-text strings. Trim outer whitespace and reject blank
   entries, nonstrings and extra arguments. Accept any number of bullets.
   Each call replaces the entire list for the calling session on its host.
   An empty list clears it. Persist the list across turns and restarts.
-  Existing threads keep their original registrations.
 
-- `SESSIONTOOLS-swarm` Newly created sessions register `hitch.message_board` and
-  `hitch.dm` as described in the [Swarm spec](swarm.md). Existing threads keep
-  their original immutable tool registration.
+- `SESSIONTOOLS-swarm` Sessions expose `hitch.message_board` and
+  `hitch.dm` as described in the [Swarm spec](swarm.md).
 
-- `SESSIONTOOLS-quota-registration`: New coding sessions register `hitch.quota`
+- `SESSIONTOOLS-quota-registration`: Coding sessions expose `hitch.quota`
   with a single required `action` of `get`, `watch` or `unwatch`. Existing
   threads retain their no-argument `hitch.get_codex_quota` as a fresh `get`.
 - `SESSIONTOOLS-quota-fresh`: Each `get` and initial or repeated `watch` synchronously requests
@@ -57,7 +70,7 @@ the same tool set; retired background roles are removed.
   quota during quota-bounded work, stop at the user's threshold and unwatch
   when done. Missing data leaves quota unknown. An agent can cross a threshold
   between checks. Hitch does not automatically interrupt the turn.
-- `SESSIONTOOLS-session` New coding sessions register `hitch.session` with
+- `SESSIONTOOLS-session` Coding sessions expose `hitch.session` with
   `list`, `read`, `get_worktree`, and `rename` actions. Older threads retain
   their standalone `hitch.rename_session` registration and can still rename.
 - `SESSIONTOOLS-scope` Inspection requires an unarchived caller assigned to a
