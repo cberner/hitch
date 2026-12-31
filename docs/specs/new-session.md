@@ -11,8 +11,12 @@ Status: Implemented
   the editable prompt with a link to the main chat, instructions for reading
   its transcript as context, and space for the question. Focus the end of
   the prompt. Default Auto-PR off. Cancel returns to the main chat.
-- `NS-commands`: The new-session form has no slash commands. Neither composer
-  offers a Plan toggle. Former slash commands are ordinary text.
+- `NS-commands`: The new-session form has no slash commands. Former slash commands
+  are ordinary text.
+- `NS-plan-retired`: Hitch no longer starts Plan mode turns. Reject stale Plan
+  submissions before steering or starting work. Historical plan items remain
+  readable without approval or revision controls. Follow-ups use ordinary
+  turn settings regardless of the previous mode.
 - `NS-prompt-history`: A small history icon beside the prompt field opens a
   scrollable list of the 20 most recent nonblank initial session prompts saved by Hitch,
   newest first, from the project currently selected in the new-session form.

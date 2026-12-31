@@ -21,8 +21,6 @@ class TurnOptions(TypedDict, total=False):
     sandbox_policy: str | None
     web_search_mode: str | None
     enable_memories: bool
-    collaboration_mode: str | None
-    plan_mode: bool
     developer_instructions: str | None
     hitch_extra_instructions: str | None
     new_thread: bool

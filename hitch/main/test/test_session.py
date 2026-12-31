@@ -24,7 +24,7 @@ from hitch.main.models import (
 )
 from hitch.main.runtime import codex_events
 from hitch.main.sessions.entry_render import tool_call_detail, tool_call_status
-from hitch.main.sessions.session_pr_plan import _registered_pr_url
+from hitch.main.sessions.session_pr import _registered_pr_url
 from hitch.main.test.support import (
     _make_project,
     _rollout_line,
@@ -596,7 +596,6 @@ class RolloutFileViewTests(TestCase):
         self.assertContains(response, "Fix Login CSRF Redirect Failure")
         self.assertNotContains(response, "Approve plan")
         self.assertNotContains(response, 'name="plan_action" value="approve"')
-        self.assertFalse(response.context["default_plan_mode"])
         self.assertNotContains(response, "data-plan-toggle")
 
     @patch("hitch.main.views.common.Codex")

@@ -43,15 +43,10 @@ class HitchInstructionsTests(SimpleTestCase):
             self.assertIsNone(instruction_baseline.recorded_developer_instructions(path))
 
     def test_defaults_follow_selected_workflow(self) -> None:
-        for auto_pr, plan, workflow in (
-            (False, False, "None"),
-            (True, False, "Auto-PR"),
-            (True, True, "Plan"),
-        ):
+        for auto_pr, workflow in ((False, "None"), (True, "Auto-PR")):
             with self.subTest(workflow=workflow):
                 text = hitch_instructions_for_turn(
                     None, auto_pr_enabled=auto_pr,
-                    plan_mode=plan,
                 )
                 self.assertTrue(text.startswith(f"Hitch workflow for this turn: {workflow}."))
                 self.assertTrue(text.endswith(DEFAULT_HITCH_EXTRA_INSTRUCTIONS))

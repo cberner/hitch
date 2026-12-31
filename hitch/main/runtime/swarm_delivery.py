@@ -110,7 +110,6 @@ def _deliver(
         prompt=prompt,
         model=previous.model,
         reasoning_effort=previous.reasoning_effort,
-        plan_mode=previous.plan_mode,
         sandbox_policy=previous.sandbox_policy,
         web_search_mode=previous.web_search_mode,
         enable_memories=previous.enable_memories,

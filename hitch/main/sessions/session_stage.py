@@ -7,7 +7,6 @@ from dataclasses import dataclass
 from typing import Any
 
 from hitch.main.models import CodexInstance
-from hitch.main.runtime import rollout
 from hitch.main.sessions import agent_tasks
 
 
@@ -22,7 +21,6 @@ class SessionStage:
 
 
 NEW = SessionStage("new", "New")
-PLAN = SessionStage("plan", "Plan", "active")
 IMPLEMENTATION = SessionStage("implementation", "Implementation", "active")
 QA = SessionStage("qa", "QA", "active")
 PR = SessionStage("pr", "PR", "active")
@@ -34,7 +32,6 @@ _STAGES_BY_KEY = {
     stage.key: stage
     for stage in (
         NEW,
-        PLAN,
         IMPLEMENTATION,
         QA,
         PR,
@@ -65,7 +62,7 @@ def derive_stage(
             return QA
         if task_stage == "pr":
             return PR
-        return PLAN if active_instance.plan_mode else IMPLEMENTATION
+        return IMPLEMENTATION
 
     if terminal_stage := _terminal_pr_stage(pr_snapshot):
         return terminal_stage
@@ -75,8 +72,6 @@ def derive_stage(
     entries_list = list(entries)
     if _latest_agent_task_stage(entries_list) == "qa":
         return QA
-    if _entries_are_waiting_on_plan(entries_list):
-        return PLAN
     if _has_session_activity(entries_list):
         return IMPLEMENTATION
     return NEW
@@ -118,10 +113,6 @@ def _has_pr_identity(snapshot: Mapping[str, Any] | None) -> bool:
         and isinstance(snapshot.get("pr_number"), int)
         and not isinstance(snapshot.get("pr_number"), bool)
     )
-
-
-def _entries_are_waiting_on_plan(entries: list[Mapping[str, Any]]) -> bool:
-    return rollout.entries_await_plan_approval([dict(entry) for entry in entries])
 
 
 def _has_session_activity(entries: Iterable[Mapping[str, Any]]) -> bool:

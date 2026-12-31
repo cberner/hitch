@@ -45,7 +45,6 @@ from hitch.main.sessions.settings_cookies import (
 )
 
 _BARE_REPO_PROJECT_VALUE = "__bare_repo__"
-_PLAN_MODE_REASONING_EFFORT = ReasoningEffort.medium
 
 
 def _new_session_form_context(

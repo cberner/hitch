@@ -57,11 +57,9 @@ from openai_codex.generated.v2_all import (
     ApprovalsReviewer,
     AskForApproval,
     AskForApprovalValue,
-    CollaborationMode,
     DangerFullAccessSandboxPolicy,
     ErrorNotification,
     LocalImageUserInput,
-    ModeKind,
     ReadOnlySandboxPolicy,
     ReasoningEffort,
     SandboxPolicy,
@@ -74,9 +72,6 @@ from openai_codex.generated.v2_all import (
     TurnSteerResponse,
     UserInput,
     WorkspaceWriteSandboxPolicy,
-)
-from openai_codex.generated.v2_all import (
-    Settings as CodexModeSettings,
 )
 from openai_codex.models import JsonObject, Notification
 from pydantic import BaseModel
@@ -130,7 +125,6 @@ from hitch.main.runtime.turn_errors import CapacityFailureTracker
 from hitch.main.sessions.agent_tasks import async_watch_tool, initial_message_id
 from hitch.main.sessions.hitch_instructions import combined_developer_instructions
 from hitch.main.sessions.session_images import render_shared_images
-from hitch.main.sessions.session_settings import _PLAN_MODE_REASONING_EFFORT
 from hitch.main.sessions.user_input import wire_user_input_response as _wire_user_input_response
 
 logger = logging.getLogger(__name__)
@@ -267,8 +261,6 @@ class Command(BaseCommand):
         parser.add_argument("--approval-mode", type=str, default=None)
         parser.add_argument("--web-search-mode", type=str, default=None)
         parser.add_argument("--enable-memories", action="store_true")
-        parser.add_argument("--collaboration-mode", type=str, default=None)
-        parser.add_argument("--plan-mode", action="store_true")
 
     @override
     def handle(self, *args: Any, **options: Any) -> None:
@@ -279,8 +271,6 @@ class Command(BaseCommand):
         approval_mode: str | None = options.get("approval_mode")
         web_search_mode: str | None = options.get("web_search_mode")
         enable_memories: bool = options.get("enable_memories", False)
-        collaboration_mode: str | None = options.get("collaboration_mode")
-        plan_mode: bool = options.get("plan_mode", False)
         instance = shared.worker(instance_id)
         # Lease an exclusive Codex sqlite_home so this worker does not share a
         # SQLite writer lock with the web pool or any sibling worker (the lease
@@ -341,8 +331,6 @@ class Command(BaseCommand):
                         else instance.web_search_mode or None
                     ),
                     enable_memories=enable_memories or instance.enable_memories,
-                    collaboration_mode=collaboration_mode,
-                    plan_mode=plan_mode,
                     sqlite_home=sqlite_home,
                 )
         except BaseException as exc:  # noqa: BLE001 - record any failure, then re-raise
@@ -473,8 +461,6 @@ def _run_turn(
     approval_mode: str | None = None,
     web_search_mode: str | None = None,
     enable_memories: bool = False,
-    collaboration_mode: str | None = None,
-    plan_mode: bool = False,
     sqlite_home: str | None = None,
 ) -> Turn | None:
     from hitch.main.sessions.model_settings import session_model_override
@@ -652,8 +638,6 @@ def _run_turn(
                         effort=effort,
                         sandbox_policy=policy,
                         approval_mode=approval_mode,
-                        collaboration_mode=collaboration_mode,
-                        plan_mode=plan_mode,
                         client_user_message_id=client_message_id,
                         submission=submission,
                         notification_sequencer=notification_sequencer,
@@ -1203,8 +1187,6 @@ def _start_turn(
     effort: ReasoningEffort | None,
     sandbox_policy: SandboxPolicy | None,
     approval_mode: str | None,
-    collaboration_mode: str | None,
-    plan_mode: bool,
     client_user_message_id: str | None = None,
     submission: _TurnSubmission | None = None,
     notification_sequencer: _NotificationSequencer | None = None,
@@ -1269,8 +1251,6 @@ def _start_turn(
             effort=effort,
             sandbox_policy=sandbox_policy,
             approval_mode=approval_mode,
-            collaboration_mode=collaboration_mode,
-            plan_mode=plan_mode,
         )
     finally:
         client._start_turn = turn_start  # type: ignore[method-assign]
@@ -1287,35 +1267,7 @@ def _start_ordinary_turn(
     effort: ReasoningEffort | None,
     sandbox_policy: SandboxPolicy | None,
     approval_mode: str | None,
-    collaboration_mode: str | None,
-    plan_mode: bool,
 ) -> TurnHandle:
-    if plan_mode or collaboration_mode == ModeKind.default.value:
-        if not model:
-            mode_name = "plan" if plan_mode else "default collaboration"
-            raise ValueError(f"{mode_name} mode requires a model")
-        if plan_mode and effort is None:
-            effort = _PLAN_MODE_REASONING_EFFORT
-        return _start_collaboration_turn(
-            codex,
-            thread,
-            prompt=prompt,
-            input_image_paths=input_image_paths,
-            collaboration_mode=CollaborationMode(
-                mode=ModeKind.plan if plan_mode else ModeKind.default,
-                settings=CodexModeSettings(
-                    # Null asks the app-server for its current preset, including on Plan exit.
-                    developer_instructions=None,
-                    model=model,
-                    reasoning_effort=effort,
-                ),
-            ),
-            sandbox_policy=sandbox_policy,
-            approval_mode=approval_mode,
-        )
-    if collaboration_mode:
-        raise ValueError(f"unsupported collaboration mode: {collaboration_mode}")
-
     if approval_mode in _USER_REVIEWER_APPROVAL_MODES:
         typed_input = _typed_turn_input(prompt, input_image_paths)
         params = TurnStartParams(
@@ -1345,51 +1297,6 @@ def _start_ordinary_turn(
     if sandbox_policy is not None:
         turn_kwargs["sandbox"] = _sandbox_preset(sandbox_policy)
     return thread.turn(_turn_input(prompt, input_image_paths), **turn_kwargs)
-
-
-def _start_collaboration_turn(
-    codex: CodexApi,
-    thread: Thread,
-    *,
-    prompt: str,
-    input_image_paths: list[str] | None,
-    collaboration_mode: CollaborationMode,
-    sandbox_policy: SandboxPolicy | None,
-    approval_mode: str | None,
-) -> TurnHandle:
-    typed_input = _typed_turn_input(prompt, input_image_paths)
-    wire_input = [item.model_dump(mode="json", by_alias=True) for item in typed_input]
-    params: dict[str, Any] = {
-        "threadId": thread.id,
-        "input": wire_input,
-        "collaborationMode": collaboration_mode.model_dump(mode="json", by_alias=True),
-    }
-    if sandbox_policy is not None:
-        params["sandboxPolicy"] = sandbox_policy.model_dump(mode="json", by_alias=True)
-    if approval_mode in _USER_REVIEWER_APPROVAL_MODES:
-        params["approvalPolicy"] = AskForApproval(
-            root=AskForApprovalValue.on_request
-        ).model_dump(mode="json", by_alias=True)
-        params["approvalsReviewer"] = ApprovalsReviewer.user.value
-    else:
-        mode = _build_approval_mode(approval_mode)
-        if mode is not None:
-            approval_policy, approvals_reviewer = _approval_mode_params(mode)
-            params["approvalPolicy"] = approval_policy
-            if approvals_reviewer is not None:
-                params["approvalsReviewer"] = approvals_reviewer
-    response, subscription = codex._client._start_turn(thread.id, wire_input, params=params, for_handle=True)
-    return TurnHandle(codex._client, thread.id, response.turn.id, _subscription=subscription)
-
-
-def _approval_mode_params(
-    mode: ApprovalMode,
-) -> tuple[str, str | None]:
-    if mode == ApprovalMode.auto_review:
-        return AskForApprovalValue.on_request.value, ApprovalsReviewer.auto_review.value
-    if mode == ApprovalMode.deny_all:
-        return AskForApprovalValue.never.value, None
-    raise AssertionError(f"Unhandled approval mode: {mode!r}")
 
 
 def _build_sandbox_policy(value: str | None) -> SandboxPolicy | None:

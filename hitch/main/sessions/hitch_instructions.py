@@ -30,7 +30,7 @@ DEFAULT_HITCH_EXTRA_INSTRUCTIONS = (
     "memory.current and memory.max when available (locate via /proc/self/cgroup "
     "under /sys/fs/cgroup). Account for background processes when sizing concurrency. "
     "After an out-of-memory kill, release unused processes and retry with less parallelism.\n\n"
-    "In Plan mode, plan only. Both Plan and None skip automatic review and PR publishing.\n\n"
+    "When the workflow is None, skip automatic review and PR publishing.\n\n"
     "Auto-PR only. After implementation, do both steps in the same turn.\n\n"
     f"1. {REVIEW_PROMPT}\n\n"
     f"2. {PR_PUBLISH_PROMPT}"
@@ -41,17 +41,11 @@ def hitch_instructions_for_turn(
     override: str | None,
     *,
     auto_pr_enabled: bool = False,
-    plan_mode: bool = False,
 ) -> str:
     instructions = DEFAULT_HITCH_EXTRA_INSTRUCTIONS if override is None else override
     if not instructions.strip():
         return ""
-    if plan_mode:
-        workflow = "Plan"
-    elif auto_pr_enabled:
-        workflow = "Auto-PR"
-    else:
-        workflow = "None"
+    workflow = "Auto-PR" if auto_pr_enabled else "None"
     context = f"Hitch workflow for this turn: {workflow}."
     return f"{context}\n\n{instructions}"
 

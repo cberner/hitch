@@ -862,33 +862,6 @@ class SpawnFailureTests(TestCase):
                 self.assertEqual(instance.approval_mode_live_editable, expected)
 
     @patch("hitch.main.runtime.codex_pool._launch_worker_process")
-    def test_plan_mode_turn_forwards_model_and_plan_flag(
-        self, mock_launch: MagicMock
-    ) -> None:
-        mock_launch.return_value = SimpleNamespace(pid=1234)
-
-        with (
-            _events_dir() as events_dir,
-            override_settings(CODEX_EVENTS_DIR=Path(events_dir)),
-        ):
-            instance = codex_pool._spawn_turn(
-                thread_id="thread-xyz",
-                cwd="/repo",
-                prompt="make a plan",
-                model="gpt-5.4",
-                plan_mode=True,
-            )
-
-        mock_launch.assert_called_once_with(
-            instance_id=instance.pk,
-            model="gpt-5.4",
-            reasoning_effort=None,
-            sandbox_policy=None,
-            approval_mode=None,
-            plan_mode=True,
-        )
-
-    @patch("hitch.main.runtime.codex_pool._launch_worker_process")
     def test_explicit_blank_web_search_mode_clears_previous_turn(
         self, mock_launch: MagicMock
     ) -> None:
@@ -1422,15 +1395,7 @@ class LaunchWorkerProcessSystemdTests(TestCase):
             ({"approval_mode": "deny_all"}, [("--approval-mode", "deny_all")]),
             ({"web_search_mode": "live"}, [("--web-search-mode", "live")]),
             ({"enable_memories": True}, [("--enable-memories", None)]),
-            (
-                {"collaboration_mode": "default"},
-                [("--collaboration-mode", "default")],
-            ),
             ({"model": "gpt-5.6-sol"}, [("--model", "gpt-5.6-sol")]),
-            (
-                {"model": "gpt-5.4", "plan_mode": True},
-                [("--model", "gpt-5.4"), ("--plan-mode", None)],
-            ),
         ]
         for kwargs, expected_args in cases:
             with self.subTest(kwargs=kwargs):
@@ -4176,11 +4141,8 @@ class GoalNotificationForwarderTests(TestCase):
             _submitted_message_event(thread_id="thread-1", turn_id="execution-1", client_message_id="client-1"),
             _turn_completed_event(thread_id="thread-1", turn_id="execution-1"),
         ]
-        for approval_mode, collaboration_mode, plan_mode in (
-            (None, None, False), ("approve_all", None, False),
-            (None, "default", False), (None, None, True),
-        ):
-            with self.subTest(approval=approval_mode, collaboration=collaboration_mode, plan=plan_mode):
+        for approval_mode in (None, "approve_all"):
+            with self.subTest(approval=approval_mode):
                 client = CodexClient()
                 codex = cast(Codex, SimpleNamespace(_client=client))
                 sequencer = _install_notification_sequencer(codex)
@@ -4198,7 +4160,6 @@ class GoalNotificationForwarderTests(TestCase):
                     turn = codex_worker_module._start_turn(
                         codex, Thread(client, "thread-1"), prompt="hello", input_image_paths=None,
                         model="gpt-5.4", effort=None, sandbox_policy=None, approval_mode=approval_mode,
-                        collaboration_mode=collaboration_mode, plan_mode=plan_mode,
                         client_user_message_id="client-1", submission=submission, notification_sequencer=sequencer,
                     )
                 _bind_submitted_turn_handle(turn, submission, sequencer)
@@ -4216,7 +4177,7 @@ class GoalNotificationForwarderTests(TestCase):
             codex_worker_module._start_turn(
                 codex, Thread(client, "thread-1"), prompt="PR updated", input_image_paths=None,
                 model="gpt-5.4", effort=None, sandbox_policy=None, approval_mode="prompt_user",
-                collaboration_mode=None, plan_mode=False, client_user_message_id=client_id,
+                client_user_message_id=client_id,
             )
         method, params = request.call_args.args
         self.assertEqual(method, "turn/start")
@@ -4667,8 +4628,6 @@ class CodexWorkerCommandTests(TestCase):
             effort=None,
             sandbox_policy=None,
             approval_mode=None,
-            collaboration_mode=None,
-            plan_mode=False,
             client_user_message_id="client-1",
             submission=submission,
             notification_sequencer=sequencer,
@@ -5609,193 +5568,6 @@ class CodexWorkerCommandTests(TestCase):
                 assert approval_policy is not None
                 self.assertEqual(approval_policy.root, AskForApprovalValue.on_request)
                 self.assertEqual(params.approvals_reviewer, ApprovalsReviewer.user)
-
-    @patch("hitch.main.management.commands.codex_worker.Codex")
-    def test_collaboration_modes_require_a_model_before_turn_start(self, mock_codex: MagicMock) -> None:
-        codex = mock_codex.return_value.__enter__.return_value
-        for args, mode in (
-            (["--plan-mode"], "plan"),
-            (["--collaboration-mode", "default"], "default collaboration"),
-        ):
-            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as raw:
-                instance = self._make_instance(Path(raw))
-                with self.assertRaisesMessage(ValueError, f"{mode} mode requires a model"):
-                    call_command("codex_worker", "--instance-id", str(instance.pk), *args)
-                instance.refresh_from_db()
-                self.assertEqual(instance.status, CodexInstance.STATUS_FAILED)
-                codex._client._start_turn.assert_not_called()
-
-    @patch("hitch.main.management.commands.codex_worker.Codex")
-    def test_collaboration_modes_post_raw_turn_params(self, mock_codex: MagicMock) -> None:
-        """Collaboration mode is exposed as a raw turn-start field, so these
-        modes use the raw params path instead of the typed ``Thread.turn``."""
-        captured_params: dict[str, object] = {}
-        codex_ctx = mock_codex.return_value.__enter__.return_value
-
-        def _capture_turn_start(
-            _thread_id: str, _input: object, *, params: object, for_handle: bool
-        ) -> object:
-            captured_params["input"] = _input
-            captured_params["params"] = params
-            return SimpleNamespace(turn=SimpleNamespace(id="turn-1")), subscription
-
-        codex_ctx._client._start_turn.side_effect = _capture_turn_start
-        subscription = MagicMock()
-        subscription.next.return_value = _completed_event(
-            "turn-1", TurnStatus.completed
-        )
-        codex_ctx.thread_resume.return_value = SimpleNamespace(
-            id="thread-1", turn=MagicMock()
-        )
-
-        cases = [
-            (
-                ["--plan-mode", "--model", "gpt-5.4"],
-                {
-                    "mode": "plan",
-                    "settings": {
-                        "developer_instructions": None,
-                        "reasoning_effort": "medium",
-                        "model": "gpt-5.4",
-                    },
-                },
-            ),
-            (
-                ["--collaboration-mode", "default", "--model", "gpt-5.4"],
-                {
-                    "mode": "default",
-                    "settings": {
-                        "developer_instructions": None,
-                        "reasoning_effort": None,
-                        "model": "gpt-5.4",
-                    },
-                },
-            ),
-            (
-                [
-                    "--collaboration-mode",
-                    "default",
-                    "--model",
-                    "gpt-5.4",
-                    "--reasoning-effort",
-                    "high",
-                ],
-                {
-                    "mode": "default",
-                    "settings": {
-                        "developer_instructions": None,
-                        "reasoning_effort": "high",
-                        "model": "gpt-5.4",
-                    },
-                },
-            ),
-        ]
-        for extra_args, expected in cases:
-            with self.subTest(mode=expected["mode"]):
-                captured_params.clear()
-                codex_ctx.thread_resume.return_value.turn.reset_mock()
-                with (
-                    tempfile.TemporaryDirectory() as raw,
-                    override_settings(CODEX_EVENTS_DIR=Path(raw)),
-                ):
-                    image_path = codex_pool.input_attachments_dir() / "req" / "1.png"
-                    image_path.parent.mkdir(parents=True)
-                    image_path.write_bytes(b"image")
-                    instance = self._make_instance(Path(raw))
-                    instance.input_image_paths = [str(image_path)]
-                    instance.input_attachment_paths = [str(image_path)]
-                    instance.save(
-                        update_fields=["input_image_paths", "input_attachment_paths"]
-                    )
-                    call_command(
-                        "codex_worker",
-                        "--instance-id",
-                        str(instance.pk),
-                        *extra_args,
-                    )
-
-                codex_ctx.thread_resume.return_value.turn.assert_not_called()
-                params = captured_params["params"]
-                assert isinstance(params, dict)
-                self.assertEqual(
-                    params["clientUserMessageId"],
-                    f"hitch-instance-{instance.pk}",
-                )
-                wire_input = captured_params["input"]
-                params_input = params["input"]
-                assert isinstance(wire_input, list)
-                assert isinstance(params_input, list)
-                for input_value in (wire_input, params_input):
-                    assert isinstance(input_value[0], dict)
-                    assert isinstance(input_value[1], dict)
-                    self.assertEqual(input_value[0]["type"], "text")
-                    self.assertEqual(input_value[0]["text"], "hi")
-                    self.assertEqual(input_value[1]["type"], "localImage")
-                    self.assertEqual(input_value[1]["path"], str(image_path))
-                self.assertEqual(params["collaborationMode"], expected)
-
-    @patch("hitch.main.management.commands.codex_worker.Codex")
-    def test_plan_mode_forwards_sandbox_and_approval_overrides(
-        self, mock_codex: MagicMock
-    ) -> None:
-        SessionMetadata.objects.create(thread_id="thread-1", model="session-model", reasoning_effort="high")
-        captured_params: dict[str, object] = {}
-        codex_ctx = mock_codex.return_value.__enter__.return_value
-
-        def _capture_turn_start(
-            _thread_id: str, _input: object, *, params: object, for_handle: bool
-        ) -> object:
-            captured_params["params"] = params
-            return SimpleNamespace(turn=SimpleNamespace(id="turn-1")), subscription
-
-        codex_ctx._client._start_turn.side_effect = _capture_turn_start
-        subscription = MagicMock()
-        subscription.next.return_value = _completed_event(
-            "turn-1", TurnStatus.completed
-        )
-        codex_ctx.thread_resume.return_value = SimpleNamespace(
-            id="thread-1", turn=MagicMock()
-        )
-
-        cases = [
-            ("auto_review", "on-request", "auto_review"),
-            ("deny_all", "never", None),
-            ("prompt_user", "on-request", "user"),
-            ("approve_all", "on-request", "user"),
-        ]
-        for mode, approval_policy, approvals_reviewer in cases:
-            with self.subTest(mode=mode):
-                captured_params.clear()
-                codex_ctx.thread_resume.return_value.turn.reset_mock()
-                with tempfile.TemporaryDirectory() as raw:
-                    instance = self._make_instance(Path(raw))
-                    call_command(
-                        "codex_worker",
-                        "--instance-id",
-                        str(instance.pk),
-                        "--plan-mode",
-                        "--model",
-                        "gpt-5.4",
-                        "--sandbox-policy",
-                        "workspaceWrite",
-                        "--approval-mode",
-                        mode,
-                    )
-
-                codex_ctx.thread_resume.return_value.turn.assert_not_called()
-                params = captured_params["params"]
-                assert isinstance(params, dict)
-                self.assertEqual(params["collaborationMode"]["settings"], {
-                    "developer_instructions": None, "model": "session-model", "reasoning_effort": "high",
-                })
-                self.assertEqual(params["approvalPolicy"], approval_policy)
-                if approvals_reviewer is None:
-                    self.assertNotIn("approvalsReviewer", params)
-                else:
-                    self.assertEqual(params["approvalsReviewer"], approvals_reviewer)
-                sandbox_policy = params["sandboxPolicy"]
-                assert isinstance(sandbox_policy, dict)
-                self.assertEqual(sandbox_policy["type"], "workspaceWrite")
 
     @patch("hitch.main.management.commands.codex_worker.Codex")
     def test_installs_interactive_approval_handler_before_streaming(

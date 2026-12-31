@@ -52,9 +52,6 @@ _SHELL_FAILURE_PREFIXES = tuple(
 _DEFAULT_REJECTION_REASON = "Action was rejected by the approval policy."
 # Plain-text exec output header (before "Output:") from newer Codex.
 _PLAIN_EXIT_CODE_RE = re.compile(r"^Process exited with code (-?\d+)$", re.MULTILINE)
-_PLAN_APPROVAL_PROMPT = "Implement the plan."
-_COLLABORATION_MODE_PLAN = "plan"
-_COLLABORATION_MODE_DEFAULT = "default"
 
 
 @dataclass(frozen=True)
@@ -67,7 +64,6 @@ class SessionModelConfig:
 class SessionDetailData:
     flat_entries: tuple[dict[str, Any], ...]
     latest_token_usage: dict[str, int] | None
-    latest_collaboration_mode: str | None
     latest_model_config: SessionModelConfig | None
 
 
@@ -104,7 +100,6 @@ def session_detail_data(rollout_path: Path) -> SessionDetailData | None:
     return SessionDetailData(
         flat_entries=tuple(_entries_from_lines(lines)),
         latest_token_usage=_latest_token_usage_from_lines(lines),
-        latest_collaboration_mode=_latest_collaboration_mode_from_lines(lines),
         latest_model_config=_latest_model_config_from_lines(lines),
     )
 
@@ -134,12 +129,12 @@ def conversation_entries(path: Path) -> list[dict[str, Any]]:
                     ):
                         continue
                     entry = _normalize_completed_message(entry)
-                elif kind not in ("user_message", "agent_message", "task_started"):
+                elif kind not in ("user_message", "agent_message"):
                     continue
             elif entry.get("type") == "response_item":
                 if kind != "message" or payload.get("role") != "assistant":
                     continue
-            elif entry.get("type") != "turn_context":
+            else:
                 continue
             lines.append(entry)
     return [
@@ -208,14 +203,6 @@ _HISTORY_CLIENT_ID_RE = re.compile(rb'(?<!\\)"client_id"\s*:\s*"([^"]*)"')
 _HISTORY_ITEM_ID_RE = re.compile(rb'(?<!\\)"id"\s*:\s*("(?:[^"\\]|\\.){1,1024}")')
 _HISTORY_PHASE_RE = re.compile(
     rb'(?<!\\)"phase"\s*:\s*"(commentary|final_answer)"'
-)
-_HISTORY_COLLABORATION_MODE_RE = re.compile(
-    rb'"(?:collaboration_mode|collaborationMode)"\s*:\s*\{'
-    rb'.{0,3072}?"mode"\s*:\s*"([^"]+)"',
-    re.DOTALL,
-)
-_HISTORY_TASK_MODE_RE = re.compile(
-    rb'"collaboration_mode_kind"\s*:\s*"([^"]+)"'
 )
 _HISTORY_OMITTED_MESSAGE = "[Oversized message omitted from paged history.]"
 _HISTORY_ACTIVE_USER_KEY = "_hitch_active_user"
@@ -505,34 +492,6 @@ def _oversized_user_matches_prompt(
     )
 
 
-def entries_await_plan_approval(entries: list[dict[str, Any]]) -> bool:
-    return pending_plan_entry(entries) is not None
-
-
-def pending_plan_entry(entries: list[dict[str, Any]]) -> dict[str, Any] | None:
-    for entry in reversed(entries):
-        kind = entry.get("kind")
-        if kind in {"intermediate", "approval_declined", "tool_call", "thinking", "user"}:
-            continue
-        if kind == "plan":
-            return entry
-        if kind == "agent":
-            # Commentary narration is intermediate, not the turn's final reply.
-            # Callers also pass raw, un-collapsed rollout entries (the
-            # session-list stage and the auto-review gate), where that
-            # narration keeps ``kind="agent"`` with a ``commentary`` phase
-            # instead of being folded into a skipped ``thinking`` entry as it
-            # is for the collapsed session view. Skip it so both inputs agree
-            # that only a real (final/unset-phase) agent reply resolves a
-            # pending plan -- otherwise auto-PR can fire on a plan the
-            # user has not approved yet. Collapsed entries carry no phase, so
-            # they always fall through to the terminator below.
-            if entry.get("phase") == "commentary":
-                continue
-            return None
-    return None
-
-
 _CUMULATIVE_TOKEN_KEYS = (
     "input_tokens",
     "cached_input_tokens",
@@ -679,60 +638,6 @@ def _token_usage_history_from_lines(
     ]
 
 
-def latest_collaboration_mode(rollout_path: Path) -> str | None:
-    """Return the last collaboration mode Codex recorded in the rollout."""
-    lines = _load_rollout_lines(rollout_path)
-    if lines is None:
-        return None
-    return _latest_collaboration_mode_from_lines(lines)
-
-
-def latest_collaboration_mode_bounded(rollout_path: Path) -> str | None:
-    """Return a recent collaboration mode without scanning a large rollout."""
-    try:
-        size = rollout_path.stat().st_size
-        if size == 0:
-            return None
-        with (
-            rollout_path.open("rb") as handle,
-            mmap.mmap(handle.fileno(), 0, access=mmap.ACCESS_READ) as contents,
-        ):
-            for record_count, (offset, _end, raw, oversized) in enumerate(
-                _history_records_reverse(contents, size),
-                start=1,
-            ):
-                mode = _history_collaboration_mode_record(raw, oversized=oversized)
-                if mode is not None:
-                    return mode
-                if (
-                    size - offset >= _HISTORY_SCAN_MAX_BYTES
-                    or record_count >= _HISTORY_SCAN_MAX_RECORDS
-                ):
-                    break
-    except OSError as exc:
-        logger.warning("failed to read rollout collaboration mode %s: %s", rollout_path, exc)
-    return None
-
-
-def _history_collaboration_mode_record(raw: bytes, *, oversized: bool) -> str | None:
-    if not raw:
-        return None
-    if not oversized:
-        entry = _rollout_entry_from_raw_line(raw)
-        if entry is not None:
-            return _collaboration_mode_from_line(entry)
-        return None
-    for pattern in (_HISTORY_COLLABORATION_MODE_RE, _HISTORY_TASK_MODE_RE):
-        match = pattern.search(raw)
-        if match is None:
-            continue
-        try:
-            return match.group(1).decode()
-        except UnicodeDecodeError:
-            return None
-    return None
-
-
 def latest_model_config(rollout_path: Path) -> SessionModelConfig | None:
     """Return the model settings from the latest configured rollout turn."""
     try:
@@ -817,13 +722,6 @@ def _rollout_entry_from_raw_line(raw: bytes) -> dict[str, Any] | None:
     except (UnicodeDecodeError, json.JSONDecodeError):
         return None
     return entry if isinstance(entry, dict) else None
-
-
-def _latest_collaboration_mode_from_lines(lines: list[dict[str, Any]]) -> str | None:
-    modes = _collaboration_modes_by_turn(lines)
-    if not modes:
-        return None
-    return modes[max(modes)]
 
 
 def _load_rollout_lines(rollout_path: Path) -> list[dict[str, Any]] | None:
@@ -1049,26 +947,16 @@ def _entries_from_lines(lines: list[dict[str, Any]]) -> Iterator[dict[str, Any]]
     represented_agent_texts_by_turn = _represented_agent_texts_by_turn(lines)
     memory_citations_by_turn_text = _memory_citations_by_turn_text(lines)
     completed_plan_texts_by_turn = _completed_plan_texts_by_turn(lines)
-    plan_mode_turns = _plan_mode_turns(lines)
-    proposed_plan_texts_by_turn, event_plan_texts_by_turn = _proposed_plan_texts_by_turn(
-        lines,
-        plan_mode_turns,
-        completed_plan_texts_by_turn,
-    )
     for turn_idx, entry in _lines_with_turn_indices(lines):
         represented_agent_texts = represented_agent_texts_by_turn.get(turn_idx, Counter())
         memory_citations_by_text = memory_citations_by_turn_text.get(turn_idx, {})
         completed_plan_texts = completed_plan_texts_by_turn.get(turn_idx, set())
-        proposed_plan_texts = proposed_plan_texts_by_turn.get(turn_idx, set())
-        event_plan_texts = event_plan_texts_by_turn.get(turn_idx, set())
         result = _entry_for_rollout_line(
             entry,
             outputs,
             represented_agent_texts,
             memory_citations_by_text,
             completed_plan_texts,
-            proposed_plan_texts,
-            event_plan_texts,
             completed_items,
             turn_idx,
         )
@@ -1084,8 +972,6 @@ def _entry_for_rollout_line(
     represented_agent_texts: Counter[AgentDedupeKey],
     memory_citations_by_text: dict[AgentDedupeKey, list[MemoryCitation]],
     completed_plan_texts: set[str],
-    proposed_plan_texts: set[str],
-    event_plan_texts: set[str],
     completed_items: _CompletedItems,
     turn_idx: int,
 ) -> EntryResult:
@@ -1099,8 +985,6 @@ def _entry_for_rollout_line(
             timestamp,
             memory_citations_by_text,
             completed_plan_texts,
-            proposed_plan_texts,
-            event_plan_texts,
             completed_items,
             turn_idx,
         )
@@ -1111,8 +995,6 @@ def _entry_for_rollout_line(
             outputs,
             represented_agent_texts,
             completed_plan_texts,
-            proposed_plan_texts,
-            event_plan_texts,
             completed_items,
         )
     return None
@@ -1123,8 +1005,6 @@ def _entry_from_event(
     timestamp: int | None,
     memory_citations_by_text: dict[AgentDedupeKey, list[MemoryCitation]],
     completed_plan_texts: set[str],
-    proposed_plan_texts: set[str],
-    event_plan_texts: set[str],
     completed_items: _CompletedItems,
     turn_idx: int,
 ) -> EntryResult:
@@ -1150,8 +1030,6 @@ def _entry_from_event(
             timestamp,
             memory_citations_by_text,
             completed_plan_texts,
-            proposed_plan_texts,
-            event_plan_texts,
         )
         item_id = payload.get("item_id")
         deferred_plan = (
@@ -1215,8 +1093,6 @@ def _agent_entry_from_event(
     timestamp: int | None,
     memory_citations_by_text: dict[AgentDedupeKey, list[MemoryCitation]],
     completed_plan_texts: set[str],
-    proposed_plan_texts: set[str],
-    event_plan_texts: set[str],
 ) -> dict[str, Any] | None:
     text = payload.get("message")
     if not isinstance(text, str) or not text:
@@ -1225,12 +1101,7 @@ def _agent_entry_from_event(
     text = text.strip()
     if not text:
         return None
-    plan_text = _proposed_plan_text(text)
-    if plan_text is not None and plan_text in completed_plan_texts:
-        return None
-    if plan_text is not None and plan_text in event_plan_texts:
-        return {"kind": "plan", "text": plan_text, "timestamp": timestamp}
-    if plan_text is not None and proposed_plan_texts:
+    if proposed_plan_text(text) in completed_plan_texts:
         return None
     # `phase` is preserved so the view layer can pick the turn's final
     # agent reply with the same `MessagePhase` semantics as the SDK
@@ -1313,8 +1184,6 @@ def _entry_from_response_item(
     outputs: dict[str, dict[str, Any]],
     represented_agent_texts: Counter[AgentDedupeKey],
     completed_plan_texts: set[str],
-    proposed_plan_texts: set[str],
-    event_plan_texts: set[str],
     completed_items: _CompletedItems,
 ) -> EntryResult:
     item_type = payload.get("type")
@@ -1330,8 +1199,6 @@ def _entry_from_response_item(
             timestamp,
             represented_agent_texts,
             completed_plan_texts,
-            proposed_plan_texts,
-            event_plan_texts,
         )
     if item_type == "function_call":
         name = payload.get("name") or ""
@@ -1416,204 +1283,6 @@ def _is_user_message_line(entry: dict[str, Any]) -> bool:
     )
 
 
-def _plan_mode_turns(lines: list[dict[str, Any]]) -> set[int]:
-    return {
-        turn_idx
-        for turn_idx, mode in _collaboration_modes_by_turn(lines).items()
-        if mode == _COLLABORATION_MODE_PLAN
-    }
-
-
-def _collaboration_modes_by_turn(lines: list[dict[str, Any]]) -> dict[int, str]:
-    modes: dict[int, str] = {}
-    pending_mode: str | None = None
-    turn_idx = -1
-    current_turn_accepts_mode = False
-    for entry in lines:
-        mode = _collaboration_mode_from_line(entry)
-        if mode is not None:
-            if current_turn_accepts_mode:
-                modes[turn_idx] = mode
-            else:
-                pending_mode = mode
-            continue
-        if _is_user_message_line(entry):
-            turn_idx += 1
-            current_turn_accepts_mode = True
-            if pending_mode is not None:
-                modes[turn_idx] = pending_mode
-            pending_mode = None
-            continue
-        current_turn_accepts_mode = False
-    return modes
-
-
-def _collaboration_mode_from_line(entry: dict[str, Any]) -> str | None:
-    if entry.get("type") == "turn_context":
-        return _turn_context_collaboration_mode(entry)
-    if _is_task_started_line(entry):
-        return _task_started_collaboration_mode(entry)
-    return None
-
-
-def _turn_context_collaboration_mode(entry: dict[str, Any]) -> str | None:
-    payload = entry.get("payload") or {}
-    mode_data = payload.get("collaboration_mode") or payload.get("collaborationMode")
-    if not isinstance(mode_data, dict):
-        return None
-    mode = mode_data.get("mode")
-    return mode if isinstance(mode, str) else None
-
-
-def _is_task_started_line(entry: dict[str, Any]) -> bool:
-    if entry.get("type") != "event_msg":
-        return False
-    payload = entry.get("payload") or {}
-    return payload.get("type") == "task_started"
-
-
-def _task_started_collaboration_mode(entry: dict[str, Any]) -> str | None:
-    payload = entry.get("payload") or {}
-    mode = payload.get("collaboration_mode_kind")
-    return mode if isinstance(mode, str) else None
-
-
-def _proposed_plan_texts_by_turn(
-    lines: list[dict[str, Any]],
-    plan_mode_turns: set[int],
-    completed_plan_texts_by_turn: dict[int, set[str]],
-) -> tuple[dict[int, set[str]], dict[int, set[str]]]:
-    by_turn: dict[int, set[str]] = {}
-    event_by_turn: dict[int, set[str]] = {}
-    modes_by_turn = _collaboration_modes_by_turn(lines)
-    awaiting_plan_approval = False
-    allow_plan_mode_followup = False
-    for turn_idx, turn_lines in _lines_by_turn(lines):
-        mode = modes_by_turn.get(turn_idx)
-        is_plan_mode_turn = turn_idx in plan_mode_turns
-        turn_started_awaiting_plan_approval = awaiting_plan_approval
-        exits_plan_mode = _default_turn_exits_plan_mode(
-            mode,
-            turn_lines,
-            turn_started_awaiting_plan_approval,
-            allow_plan_mode_followup,
-        )
-        if exits_plan_mode:
-            awaiting_plan_approval = False
-            allow_plan_mode_followup = False
-        event_turn_texts: set[str] = set()
-        response_turn_texts: set[str] = set()
-        for entry in turn_lines:
-            source, plan_text = _proposed_plan_text_from_line(entry)
-            if plan_text is None or not _should_render_proposed_plan(
-                plan_text,
-                is_plan_mode_turn,
-                awaiting_plan_approval,
-                allow_plan_mode_followup,
-                exits_plan_mode,
-            ):
-                continue
-            if source == "event":
-                event_turn_texts.add(plan_text)
-            elif source == "response":
-                response_turn_texts.add(plan_text)
-        turn_texts = response_turn_texts or event_turn_texts
-        if response_turn_texts:
-            event_turn_texts = set()
-        if turn_texts:
-            by_turn[turn_idx] = turn_texts
-        if event_turn_texts:
-            event_by_turn[turn_idx] = event_turn_texts
-        if not exits_plan_mode and (
-            completed_plan_texts_by_turn.get(turn_idx) or turn_texts
-        ):
-            awaiting_plan_approval = True
-        elif not exits_plan_mode and _turn_has_agent_response(turn_lines):
-            awaiting_plan_approval = False
-        allow_plan_mode_followup = bool(
-            not exits_plan_mode
-            and is_plan_mode_turn
-            and not turn_texts
-            and _turn_has_agent_response(turn_lines)
-        )
-    return by_turn, event_by_turn
-
-
-def _lines_by_turn(lines: list[dict[str, Any]]) -> Iterator[tuple[int, list[dict[str, Any]]]]:
-    grouped: dict[int, list[dict[str, Any]]] = {}
-    for turn_idx, entry in _lines_with_turn_indices(lines):
-        grouped.setdefault(turn_idx, []).append(entry)
-    yield from grouped.items()
-
-
-def _proposed_plan_text_from_line(entry: dict[str, Any]) -> tuple[str | None, str | None]:
-    payload = entry.get("payload") or {}
-    if payload.get("phase") == "commentary":
-        return None, None
-    if entry.get("type") == "event_msg" and payload.get("type") == "agent_message":
-        text = payload.get("message")
-        if isinstance(text, str):
-            return "event", proposed_plan_text_from_agent_text(text)
-    if (
-        entry.get("type") == "response_item"
-        and payload.get("type") == "message"
-        and payload.get("role") == "assistant"
-    ):
-        text = _response_message_text(payload.get("content"))
-        return "response", proposed_plan_text_from_agent_text(text)
-    return None, None
-
-
-def _turn_has_agent_response(turn_lines: list[dict[str, Any]]) -> bool:
-    for entry in turn_lines:
-        source, _ = _proposed_plan_text_from_line(entry)
-        if source is not None:
-            return True
-        payload = entry.get("payload") or {}
-        if payload.get("phase") == "commentary":
-            continue
-        if entry.get("type") == "event_msg" and payload.get("type") == "agent_message":
-            return True
-    return False
-
-
-def _turn_is_plan_approval(turn_lines: list[dict[str, Any]]) -> bool:
-    for entry in turn_lines:
-        if not _is_user_message_line(entry):
-            continue
-        payload = entry.get("payload") or {}
-        if _user_message_text(payload).strip() == _PLAN_APPROVAL_PROMPT:
-            return True
-    return False
-
-
-def _default_turn_exits_plan_mode(
-    mode: str | None,
-    turn_lines: list[dict[str, Any]],
-    turn_started_awaiting_plan_approval: bool,
-    allow_plan_mode_followup: bool,
-) -> bool:
-    if mode != _COLLABORATION_MODE_DEFAULT:
-        return False
-    if _turn_is_plan_approval(turn_lines):
-        return True
-    if turn_started_awaiting_plan_approval:
-        return False
-    # Older active Plan Mode follow-ups can appear as default turns. If that
-    # one-turn fallback explicitly asks for the plan, keep the plan parser open.
-    return not (allow_plan_mode_followup and _turn_requests_plan(turn_lines))
-
-
-def _turn_requests_plan(turn_lines: list[dict[str, Any]]) -> bool:
-    for entry in turn_lines:
-        if not _is_user_message_line(entry):
-            continue
-        payload = entry.get("payload") or {}
-        if re.search(r"\bplan\b", _user_message_text(payload), re.IGNORECASE):
-            return True
-    return False
-
-
 def _represented_agent_texts_by_turn(
     lines: list[dict[str, Any]],
 ) -> dict[int, Counter[AgentDedupeKey]]:
@@ -1675,8 +1344,6 @@ def _agent_entry_from_response_message(
     timestamp: int | None,
     represented_agent_texts: Counter[AgentDedupeKey],
     completed_plan_texts: set[str],
-    proposed_plan_texts: set[str],
-    event_plan_texts: set[str],
 ) -> dict[str, Any] | None:
     if payload.get("role") != "assistant":
         return None
@@ -1684,13 +1351,6 @@ def _agent_entry_from_response_message(
     if not raw_text:
         return None
     stripped_text, memory_citation = _strip_memory_citations(raw_text)
-    plan_text = _proposed_plan_text(stripped_text.strip())
-    if plan_text is not None and plan_text in event_plan_texts:
-        return None
-    if plan_text is not None and plan_text in proposed_plan_texts:
-        if plan_text in completed_plan_texts:
-            return None
-        return {"kind": "plan", "text": plan_text, "timestamp": timestamp}
     text = _response_agent_text(stripped_text, completed_plan_texts)
     if not text:
         return None
@@ -1745,7 +1405,7 @@ def _response_message_text(content: Any) -> str:
 
 def _response_agent_text(text: str, completed_plan_texts: set[str]) -> str:
     text = text.strip()
-    plan_text = _proposed_plan_text(text)
+    plan_text = proposed_plan_text(text)
     if plan_text in completed_plan_texts:
         return ""
     return text
@@ -1853,88 +1513,6 @@ def proposed_plan_text(text: str) -> str | None:
         # callers only guard with ``plan_text is not None``.
         return text[len(open_tag) : -len(close_tag)].strip() or None
     return None
-
-
-def proposed_plan_text_from_agent_text(text: str) -> str | None:
-    text, _ = _strip_memory_citations(text)
-    return proposed_plan_text(text.strip())
-
-
-def _proposed_plan_text(text: str) -> str | None:
-    return proposed_plan_text(text)
-
-
-def _should_render_proposed_plan(
-    plan_text: str | None,
-    is_plan_mode_turn: bool,
-    awaiting_plan_approval: bool,
-    allow_plan_mode_followup: bool,
-    exits_plan_mode: bool,
-) -> bool:
-    if plan_text is None or exits_plan_mode:
-        return False
-    if is_plan_mode_turn:
-        return True
-    if awaiting_plan_approval:
-        return True
-    return allow_plan_mode_followup and looks_like_plan_text(plan_text)
-
-
-def looks_like_plan_text(text: str) -> bool:
-    lines = [line.strip() for line in text.splitlines()]
-    non_empty = [line for line in lines if line]
-    if not non_empty:
-        return False
-    if _looks_like_literal_plan_example(non_empty):
-        return False
-    if _looks_like_simple_plan_heading(non_empty):
-        return True
-    if _looks_like_list_plan(non_empty):
-        return True
-    section_markers = {
-        "summary",
-        "key changes",
-        "test plan",
-        "validation",
-        "implementation",
-        "assumptions",
-    }
-    matched_sections = 0
-    for line in non_empty:
-        normalized = line.strip("#*_:- ").lower()
-        if normalized in section_markers:
-            matched_sections += 1
-    return matched_sections >= 2
-
-
-# Whole-word match keeps real plan headings whose words happen to embed a
-# marker -- "Tagging strategy", "Stage rollout", "Vintage cleanup" -- from
-# being downgraded to plain agent entries by the literal-example fallback.
-_LITERAL_PLAN_EXAMPLE_MARKERS_RE = re.compile(
-    r"\b(?:example|xml|tag|syntax|literal)\b"
-)
-
-
-def _looks_like_literal_plan_example(lines: list[str]) -> bool:
-    heading = lines[0].strip("#*_:- ").lower()
-    return _LITERAL_PLAN_EXAMPLE_MARKERS_RE.search(heading) is not None
-
-
-def _looks_like_simple_plan_heading(lines: list[str]) -> bool:
-    if len(lines) < 2:
-        return False
-    heading = lines[0].strip("#*_:- ").lower()
-    if not heading:
-        return False
-    return heading == "plan" or heading.endswith(" plan")
-
-
-def _looks_like_list_plan(lines: list[str]) -> bool:
-    list_items = 0
-    for line in lines:
-        if re.match(r"(?:[-*]|\d+[.)])\s+\S", line):
-            list_items += 1
-    return list_items >= 2
 
 
 def _plan_entry_from_completed_item(

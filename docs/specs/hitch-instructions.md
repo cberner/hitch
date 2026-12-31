@@ -10,9 +10,7 @@ setting, separately from personal/project instructions and user messages.
 ## Requirements
 
 - `HI-codex-prompts`: Leave the base prompt and collaboration instructions to
-  the running Codex app-server. Select Plan or Default explicitly when
-  switching modes and request the runtime's preset for that mode. After plan
-  approval, the Default instructions supersede the previous Plan instructions.
+  the running Codex app-server. Start ordinary turns without a mode override.
   Keep Hitch guidance in the separate developer instructions.
 - `HI-mcp` Default guidance identifies the Hitch MCP server and explains
   how to use `hitch.tools` to discover and invoke tools after an upgrade.
@@ -50,7 +48,7 @@ setting, separately from personal/project instructions and user messages.
   the character limit and the guest cookie's encoded size. Old forms that omit
   the field preserve the stored value.
 - `HI-workflow`: The saved Hitch instructions include the selected turn's
-  workflow: None, Plan, or Auto-PR. Plan suppresses Auto-PR in the defaults.
+  workflow, either None or Auto-PR. None skips automatic review and publication.
   Overrides may customize the guidance. No
   default instructions are silently appended to an override.
 - `HI-turn-snapshot`: Each visible turn started from Hitch saves its effective

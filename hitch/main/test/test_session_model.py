@@ -76,15 +76,16 @@ class SessionModelTests(TestCase):
                 self.assertEqual((self.metadata.model, self.metadata.reasoning_effort), ("first", "high"))
 
     @patch("hitch.main.runtime.codex_pool._launch_worker_process", return_value=SimpleNamespace(pid=0))
-    def test_override_reaches_normal_plan_and_review_workers(self, launch: MagicMock) -> None:
+    def test_override_reaches_normal_and_review_workers(self, launch: MagicMock) -> None:
         self.metadata.model, self.metadata.reasoning_effort = "second", "high"
         self.metadata.save()
         with tempfile.TemporaryDirectory() as raw, override_settings(CODEX_EVENTS_DIR=Path(raw)):
-            for extra in ({}, {"plan_mode": True}, {"agent_kind": "code_review"}):
-                with self.subTest(extra=extra):
+            for agent_kind in ("", "code_review"):
+                with self.subTest(agent_kind=agent_kind):
                     instance = codex_pool._spawn_turn(
                         thread_id="session", cwd="/repo", prompt="Continue", model="old",
-                        reasoning_effort="low", stored_model="stale", stored_reasoning_effort="medium", **extra,
+                        reasoning_effort="low", stored_model="stale", stored_reasoning_effort="medium",
+                        agent_kind=agent_kind,
                     )
                     self.assertEqual((instance.model, instance.reasoning_effort), ("second", "high"))
                     self.assertEqual(launch.call_args.kwargs["model"], "second")
@@ -109,7 +110,7 @@ class SessionModelTests(TestCase):
         self.assertEqual((response.context["session_model"], response.context["session_reasoning"]), ("first", "low"))
         self.assertTrue(response.context["session_model_pending"])
         next_message = response.context["next_message_config"]
-        self.assertEqual((next_message[0]["value"], next_message[1]["plan_value"]), ("second", "high"))
+        self.assertEqual((next_message[0]["value"], next_message[1]["value"]), ("second", "high"))
         active.model, active.reasoning_effort = "second", "high"
         active.save()
         self.assertFalse(self.client.get(url).context["session_model_pending"])

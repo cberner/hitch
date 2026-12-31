@@ -138,7 +138,6 @@ def spawn_new_session(
     approval_mode: str | None = None,
     web_search_mode: str | None = None,
     enable_memories: bool = False,
-    plan_mode: bool = False,
     agent_kind: str = "",
     user_message_index: int | None = 0,
 ) -> CodexInstance:
@@ -210,7 +209,6 @@ def spawn_new_session(
         approval_mode=approval_mode,
         web_search_mode=web_search_mode,
         enable_memories=enable_memories,
-        plan_mode=plan_mode,
         agent_kind=agent_kind,
         user_message_index=user_message_index,
     )
@@ -261,8 +259,6 @@ def _spawn_turn(
     approval_mode: str | None = None,
     web_search_mode: str | None = None,
     enable_memories: bool = False,
-    collaboration_mode: str | None = None,
-    plan_mode: bool = False,
     developer_instructions: str | None = None,
     hitch_extra_instructions: str | None = None,
     new_thread: bool = False,
@@ -324,8 +320,6 @@ def _spawn_turn(
         approval_mode=approval_mode,
         web_search_mode=web_search_mode,
         enable_memories=enable_memories,
-        collaboration_mode=collaboration_mode,
-        plan_mode=plan_mode,
         agent_kind=agent_kind,
         user_message_index=user_message_index,
     )
@@ -1575,8 +1569,6 @@ def _spawn_worker(
     approval_mode: str | None = None,
     web_search_mode: str | None = None,
     enable_memories: bool = False,
-    collaboration_mode: str | None = None,
-    plan_mode: bool = False,
     agent_kind: str = "",
     user_message_index: int | None = None,
 ) -> CodexInstance:
@@ -1604,7 +1596,7 @@ def _spawn_worker(
             ) or "",
             sandbox_policy=sandbox_policy or "", approval_mode=approval_mode or "",
             web_search_mode=web_search_mode or "",
-            plan_mode=plan_mode, agent_kind=agent_kind, user_message_index=user_message_index,
+            agent_kind=agent_kind, user_message_index=user_message_index,
             events_dir=str(target_dir),
         )
 
@@ -1625,11 +1617,6 @@ def _spawn_worker(
             launch_kwargs["enable_memories"] = True
         if model:
             launch_kwargs["model"] = model
-        if plan_mode:
-            launch_kwargs["model"] = model
-            launch_kwargs["plan_mode"] = plan_mode
-        if collaboration_mode:
-            launch_kwargs["collaboration_mode"] = collaboration_mode
         launch = _launch_worker_process(**launch_kwargs)
     except Exception as exc:
         # Without this, a Popen failure (e.g. ENOMEM, E2BIG, missing python)
@@ -1672,8 +1659,6 @@ def _launch_worker_process(
     approval_mode: str | None = None,
     web_search_mode: str | None = None,
     enable_memories: bool = False,
-    collaboration_mode: str | None = None,
-    plan_mode: bool = False,
 ) -> WorkerLaunch:
     web_search_mode = _normalized_web_search_mode(web_search_mode)
     env = os.environ.copy()
@@ -1690,8 +1675,6 @@ def _launch_worker_process(
         approval_mode=approval_mode,
         web_search_mode=web_search_mode,
         enable_memories=enable_memories,
-        collaboration_mode=collaboration_mode,
-        plan_mode=plan_mode,
     )
 
     requested_isolation = _worker_isolation()
@@ -1983,8 +1966,6 @@ def _worker_argv(
     approval_mode: str | None = None,
     web_search_mode: str | None = None,
     enable_memories: bool = False,
-    collaboration_mode: str | None = None,
-    plan_mode: bool = False,
 ) -> list[str]:
     manage_py = _our_manage_py()
     argv = [
@@ -2009,10 +1990,6 @@ def _worker_argv(
         argv.extend(["--web-search-mode", web_search_mode])
     if enable_memories:
         argv.append("--enable-memories")
-    if collaboration_mode:
-        argv.extend(["--collaboration-mode", collaboration_mode])
-    if plan_mode:
-        argv.append("--plan-mode")
     return argv
 
 

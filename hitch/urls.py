@@ -39,7 +39,7 @@ from hitch.main.sessions import (  # noqa: F401
     session_approval,
     session_entry_display,
     session_index,
-    session_pr_plan,
+    session_pr,
     session_resume,
     session_settings,
     session_stage_refresh,

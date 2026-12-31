@@ -88,6 +88,10 @@ class NewSessionViewTests(TestCase):
             caches._MODELS_CACHE_FETCHED_AT = {}
             caches._MODELS_REFRESH_IN_FLIGHT = set()
 
+    def test_stale_plan_form_cannot_start_a_coding_turn(self) -> None:
+        response = self.client.post(reverse("new_session"), {"prompt": "Consider options", "plan_mode": "true"})
+        self.assertContains(response, "Plan mode has been removed", status_code=400)
+
     def _assert_new_session_spawn(
         self,
         mock_spawn: MagicMock,
@@ -99,9 +103,7 @@ class NewSessionViewTests(TestCase):
         expected = {
             "cwd": cwd,
             "prompt": prompt,
-            "hitch_extra_instructions": hitch_instructions_for_turn(
-                None, plan_mode=overrides.get("plan_mode", False)
-            ),
+            "hitch_extra_instructions": hitch_instructions_for_turn(None),
             "developer_instructions": None,
             "model": None,
             "reasoning_effort": None,
@@ -735,19 +737,13 @@ class NewSessionViewTests(TestCase):
         mock_discover.return_value = [Path(self.REPO)]
         _setup_codex(mock_codex, models=[_make_model("gpt-default", is_default=True)])
         project = _make_project(repo_path=self.REPO, extra_system_prompt="Use project fixtures.")
-        cases = (
-            (False, False, False),
-            (True, False, False),
-            (True, True, False),
-            (True, False, True),
-            (True, True, True),
-        )
-        for index, (guidance_override, (auto_pr, plan_mode, image_only)) in enumerate(
+        cases = ((False, False), (True, False), (True, True))
+        for index, (guidance_override, (auto_pr, image_only)) in enumerate(
             product((None, "Use my Hitch workflow.\nKeep explanations brief.", ""), cases)
         ):
             with (
                 self.subTest(
-                    guidance=guidance_override, auto_pr=auto_pr, plan=plan_mode, image=image_only
+                    guidance=guidance_override, auto_pr=auto_pr, image=image_only
                 ),
                 tempfile.TemporaryDirectory() as raw,
                 override_settings(CODEX_EVENTS_DIR=Path(raw)),
@@ -767,7 +763,6 @@ class NewSessionViewTests(TestCase):
                     "prompt": prompt,
                     "project": str(project.pk),
                     "auto_pr": str(auto_pr).lower(),
-                    "plan_mode": str(plan_mode).lower(),
                 }
                 if image_only:
                     data["input_images"] = SimpleUploadedFile("screen.png", _PNG_BYTES, content_type="image/png")
@@ -778,14 +773,12 @@ class NewSessionViewTests(TestCase):
                 expected: dict[str, Any] = {
                     "developer_instructions": "Use personal conventions.\n\nUse project fixtures.",
                     "hitch_extra_instructions": hitch_instructions_for_turn(
-                        guidance_override, auto_pr_enabled=auto_pr, plan_mode=plan_mode
+                        guidance_override, auto_pr_enabled=auto_pr
                     ),
                     "model": "gpt-default",
-                    "reasoning_effort": None if plan_mode else "high",
+                    "reasoning_effort": "high",
                 }
-                if plan_mode:
-                    expected["plan_mode"] = True
-                if auto_pr and not plan_mode and guidance_override != "":
+                if auto_pr and guidance_override != "":
                     expected.update(agent_kind=agent_tasks.PR_PUBLISH_AGENT_KIND, user_message_index=0)
                 if image_only:
                     image_paths = mock_spawn.call_args.kwargs["input_image_paths"]
@@ -842,68 +835,6 @@ class NewSessionViewTests(TestCase):
 
         self.assertEqual(response.status_code, 400)
         self.assertContains(response, "invalid worktree setting", status_code=400)
-        mock_spawn.assert_not_called()
-
-    @patch("hitch.main.views.common.Codex")
-    @patch("hitch.main.runtime.codex_pool.spawn_new_session")
-    @patch("hitch.main.repos.discover_repos")
-    def test_plan_mode_allows_image_only_prompt(
-        self,
-        mock_discover: MagicMock,
-        mock_spawn: MagicMock,
-        mock_codex: MagicMock,
-    ) -> None:
-        mock_discover.return_value = [Path(self.REPO)]
-        mock_spawn.return_value = SimpleNamespace(thread_id="thread-plan-image")
-        _setup_codex(mock_codex, models=[_make_model("gpt-default", is_default=True)])
-
-        with (
-            tempfile.TemporaryDirectory() as raw,
-            override_settings(CODEX_EVENTS_DIR=Path(raw)),
-        ):
-            response = self.client.post(
-                reverse("new_session"),
-                data={
-                    "plan_mode": "true",
-                    "cwd": self.REPO,
-                    "input_images": SimpleUploadedFile("screen.png", _PNG_BYTES, content_type="image/png"),
-                },
-            )
-
-        self.assertEqual(response.status_code, 302)
-        image_paths = mock_spawn.call_args.kwargs["input_image_paths"]
-        self.assertEqual(len(image_paths), 1)
-        self._assert_new_session_spawn(
-            mock_spawn,
-            prompt="",
-            model="gpt-default",
-            plan_mode=True,
-            input_image_paths=image_paths,
-        )
-
-    @patch("hitch.main.views.common.Codex")
-    @patch("hitch.main.runtime.codex_pool.spawn_new_session")
-    @patch("hitch.main.repos.discover_repos")
-    def test_plan_mode_returns_bad_request_when_model_cannot_be_resolved(
-        self,
-        mock_discover: MagicMock,
-        mock_spawn: MagicMock,
-        mock_codex: MagicMock,
-    ) -> None:
-        mock_discover.return_value = [Path(self.REPO)]
-        _setup_codex(mock_codex, models=[])
-
-        response = self.client.post(
-            reverse("new_session"),
-            data={
-                "prompt": "make a migration plan",
-                "cwd": self.REPO,
-                "plan_mode": "true",
-            },
-        )
-
-        self.assertEqual(response.status_code, 400)
-        self.assertContains(response, "plan mode requires a model", status_code=400)
         mock_spawn.assert_not_called()
 
     @patch("hitch.main.views.common.create_worktree_for_session")

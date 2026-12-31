@@ -2,7 +2,6 @@
 
 
 import json
-import os
 import tempfile
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -14,7 +13,6 @@ from unittest.mock import MagicMock, call, patch
 
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import (
-    Client,
     TestCase,
     override_settings,
 )
@@ -40,7 +38,6 @@ from hitch.main.sessions.settings_cookies import (
 )
 from hitch.main.test.support import (
     _encode_extra_system_prompt,
-    _make_model,
     _make_project,
     _rollout_line,
     _seed_cookies,
@@ -50,7 +47,6 @@ from hitch.main.test.views_helpers import (
     _EXTRA_SYSTEM_PROMPT_COOKIE,
     _GIF_BYTES,
     _JPEG_BYTES,
-    _MODEL_COOKIE,
     _PNG_BYTES,
     _WEB_SEARCH_COOKIE,
     _WEBP_BYTES,
@@ -100,7 +96,7 @@ class SendMessageViewTests(TestCase):
     ) -> None:
         hold = lifecycle.hold
         submissions: tuple[dict[str, str], ...] = (
-            {}, {"plan_mode": "true"}, {"prompt": "/qa"}, {"active_instance": "42"},
+            {}, {"prompt": "/qa"}, {"active_instance": "42"},
         )
         for index, extra in enumerate(submissions):
             thread_id = f"concurrent-{index}"
@@ -124,7 +120,7 @@ class SendMessageViewTests(TestCase):
                 self.assertEqual(CodexInstance.objects.filter(thread_id=thread_id).count(), 1)
         spawn.assert_not_called()
         codex.assert_not_called()
-        steer.assert_called_once_with(42, expected_thread_id="concurrent-3", prompt="Continue")
+        steer.assert_called_once_with(42, expected_thread_id=thread_id, prompt="Continue")
 
     @patch("hitch.main.views.common._cleanup_saved_input_images")
     @patch("hitch.main.views.common._save_posted_input_images", return_value=(["/tmp/upload.png"], None))
@@ -143,9 +139,6 @@ class SendMessageViewTests(TestCase):
         mock_codex: MagicMock,
         *,
         cwd: object = "/repo",
-        model: str | None = "gpt-5",
-        reasoning_effort: str | None = None,
-        models: list[Any] | None = None,
         path: str | None = None,
         turns: list[Any] | None = None,
     ) -> None:
@@ -158,13 +151,7 @@ class SendMessageViewTests(TestCase):
         thread = SimpleNamespace(cwd=cwd, turns=turns or [])
         if path is not None:
             thread.path = path
-        resumed = SimpleNamespace(thread=thread)
-        if model is not None:
-            resumed.model = model
-        if reasoning_effort is not None:
-            resumed.reasoning_effort = SimpleNamespace(value=reasoning_effort)
-        client._client.thread_resume.return_value = resumed
-        client.models.return_value.data = models or []
+        client._client.thread_resume.return_value = SimpleNamespace(thread=thread)
 
     def _make_rollout(self, lines: list[str]) -> Path:
         with tempfile.NamedTemporaryFile(
@@ -180,112 +167,6 @@ class SendMessageViewTests(TestCase):
         self.addCleanup(path.unlink, missing_ok=True)
         return path
 
-    def _make_pending_plan_rollout(
-        self,
-        plan: str = "# Pending Plan\n\nReady to implement.",
-    ) -> Path:
-        return self._make_rollout(
-            [
-                _rollout_line("turn_context", {"collaboration_mode": {"mode": "plan"}}),
-                _rollout_line("event_msg", {"type": "user_message", "message": "Plan it"}),
-                _rollout_line(
-                    "response_item",
-                    {
-                        "type": "message",
-                        "role": "assistant",
-                        "content": [
-                            {
-                                "type": "output_text",
-                                "text": f"<proposed_plan>\n{plan}\n</proposed_plan>",
-                            }
-                        ],
-                        "phase": "final_answer",
-                    },
-                ),
-            ]
-        )
-
-    def _make_resolved_plan_rollout(self) -> Path:
-        return self._make_rollout(
-            [
-                _rollout_line("turn_context", {"collaboration_mode": {"mode": "plan"}}),
-                _rollout_line("event_msg", {"type": "user_message", "message": "Plan it"}),
-                _rollout_line(
-                    "response_item",
-                    {
-                        "type": "message",
-                        "role": "assistant",
-                        "content": [
-                            {
-                                "type": "output_text",
-                                "text": (
-                                    "<proposed_plan>\n# Plan\n\nImplement it.\n"
-                                    "</proposed_plan>"
-                                ),
-                            }
-                        ],
-                        "phase": "final_answer",
-                    },
-                ),
-                _rollout_line("turn_context", {"collaboration_mode": {"mode": "default"}}),
-                _rollout_line(
-                    "event_msg",
-                    {"type": "user_message", "message": "Implement the plan."},
-                ),
-                _rollout_line(
-                    "event_msg",
-                    {
-                        "type": "agent_message",
-                        "message": "Implemented.",
-                        "phase": "final_answer",
-                    },
-                ),
-            ]
-        )
-
-    def _make_plan_discussion_rollout(self) -> Path:
-        return self._make_rollout(
-            [
-                _rollout_line("turn_context", {"collaboration_mode": {"mode": "plan"}}),
-                _rollout_line(
-                    "event_msg",
-                    {"type": "user_message", "message": "Talk through the shape."},
-                ),
-                _rollout_line(
-                    "response_item",
-                    {
-                        "type": "message",
-                        "role": "assistant",
-                        "content": [
-                            {
-                                "type": "output_text",
-                                "text": "This can work; I need one decision first.",
-                            }
-                        ],
-                        "phase": "final_answer",
-                    },
-                ),
-            ]
-        )
-
-    def _make_active_plan_mode_rollout_without_plan(self) -> Path:
-        return self._make_rollout(
-            [
-                _rollout_line("turn_context", {"collaboration_mode": {"mode": "plan"}}),
-                _rollout_line(
-                    "event_msg", {"type": "user_message", "message": "Plan it"}
-                ),
-                _rollout_line(
-                    "event_msg",
-                    {
-                        "type": "agent_message",
-                        "message": "I need to inspect the code first.",
-                        "phase": "final_answer",
-                    },
-                ),
-            ]
-        )
-
     def _assert_follow_up_spawn(
         self,
         mock_spawn: MagicMock,
@@ -298,9 +179,7 @@ class SendMessageViewTests(TestCase):
             "thread_id": "abc",
             "cwd": cwd,
             "prompt": prompt,
-            "hitch_extra_instructions": hitch_instructions_for_turn(
-                None, plan_mode=overrides.get("plan_mode", False)
-            ),
+            "hitch_extra_instructions": hitch_instructions_for_turn(None),
             "sandbox_policy": None,
             "approval_mode": "auto_review",
         }
@@ -530,14 +409,14 @@ class SendMessageViewTests(TestCase):
                     metadata.codex_archived_at = timezone.now()
                     metadata.archive_local_only = True
                     metadata.save()
-                    self._patch_codex(mock_codex, model="gpt-5.4" if accepted else None, models=[])
+                    self._patch_codex(mock_codex, cwd="/repo" if accepted else None)
                     client = mock_codex.return_value.__enter__.return_value
                     client.thread_unarchive.side_effect = InvalidRequestError(
                         -32600, "no archived rollout found for thread id abc",
                     )
                     response = self.client.post(
                         reverse("send_message", kwargs={"session_id": "abc"}),
-                        data={"prompt": "follow-up", "collaboration_mode": "default"},
+                        data={"prompt": "follow-up"},
                     )
                     self.assertEqual(response.status_code, 302 if accepted else 400)
                     metadata.refresh_from_db()
@@ -681,7 +560,7 @@ class SendMessageViewTests(TestCase):
     @patch("hitch.main.repos.discover_repos")
     @patch("hitch.main.runtime.codex_pool._spawn_turn")
     @patch("hitch.main.views.common.Codex")
-    def test_archived_follow_up_rearchives_when_default_model_missing(
+    def test_archived_follow_up_rearchives_when_cwd_missing(
         self,
         mock_codex: MagicMock,
         mock_spawn: MagicMock,
@@ -695,17 +574,17 @@ class SendMessageViewTests(TestCase):
             codex_archived_at=timezone.now(),
         )
         ArchivedSessionTokenUsage.objects.create(thread_id="abc", total_tokens=100)
-        self._patch_codex(mock_codex, model=None, models=[])
+        self._patch_codex(mock_codex, cwd=None)
         mock_discover.return_value = [Path("/repo")]
 
         response = self.client.post(
             reverse("send_message", kwargs={"session_id": "abc"}),
-            data={"prompt": "Implement it.", "collaboration_mode": "default"},
+            data={"prompt": "Implement it."},
         )
 
         self.assertContains(
             response,
-            "default collaboration mode requires a model",
+            "thread has no cwd",
             status_code=400,
         )
         client = mock_codex.return_value.__enter__.return_value
@@ -723,65 +602,26 @@ class SendMessageViewTests(TestCase):
     @patch("hitch.main.repos.discover_repos")
     @patch("hitch.main.runtime.codex_pool._spawn_turn")
     @patch("hitch.main.views.common.Codex")
-    def test_disk_resume_plan_turn_recovers_thread_model(
+    def test_disk_resume_ignores_historical_plan_mode(
         self,
         mock_codex: MagicMock,
         mock_spawn: MagicMock,
         mock_discover: MagicMock,
     ) -> None:
-        # A plan turn on the disk path for a thread Hitch never recorded a model
-        # for (no CodexInstance) must recover the thread's actual model via a
-        # one-off live resume -- preferring it over the catalog default -- rather
-        # than 400 "requires a model" or sending the wrong model.
-        def _clear_models_cache() -> None:
-            with caches._MODELS_REFRESH_LOCK:
-                caches._MODELS_CACHE_VALUE = {}
-                caches._MODELS_CACHE_FETCHED_AT = {}
-                caches._MODELS_REFRESH_IN_FLIGHT = set()
-
-        _clear_models_cache()
-        self.addCleanup(_clear_models_cache)
-        rollout_path = self._make_rollout(
-            [
-                _rollout_line("event_msg", {"type": "user_message", "message": "Hi"}),
-                _rollout_line(
-                    "response_item",
-                    {
-                        "type": "message",
-                        "role": "assistant",
-                        "content": [{"type": "output_text", "text": "Done."}],
-                        "phase": "final_answer",
-                    },
-                ),
-            ]
-        )
+        rollout_path = self._make_rollout([
+            _rollout_line("turn_context", {"collaboration_mode": {"mode": "plan"}}),
+            _rollout_line("event_msg", {"type": "user_message", "message": "Plan it"}),
+            _rollout_line("event_msg", {"type": "item_completed", "item": {"type": "Plan", "text": "First step"}}),
+        ])
         SessionMetadata.objects.create(
             thread_id="abc", cwd="/repo", codex_path=str(rollout_path)
         )
-        # The live resume reports the thread's real model ("gpt-5"); the catalog
-        # default ("gpt-default") must not win over it.
-        self._patch_codex(
-            mock_codex,
-            model="gpt-5",
-            models=[_make_model("gpt-default", is_default=True)],
-        )
         mock_discover.return_value = [Path("/repo")]
-
-        response = self.client.post(
-            reverse("send_message", kwargs={"session_id": "abc"}),
-            data={
-                "prompt": "make a plan",
-                "plan_mode": "true",
-                "plan_mode_explicit": "true",
-            },
-        )
+        response = self.client.post(reverse("send_message", args=["abc"]), {"prompt": "Continue"})
 
         self.assertEqual(response.status_code, 302)
-        self._assert_follow_up_spawn(
-            mock_spawn, prompt="make a plan", model="gpt-5", plan_mode=True
-        )
-        # The model-sensitive turn recovered the thread model via a live resume.
-        mock_codex.assert_called()
+        self._assert_follow_up_spawn(mock_spawn, prompt="Continue")
+        mock_codex.assert_not_called()
 
     @patch("hitch.main.repos.discover_repos")
     @patch("hitch.main.runtime.codex_pool._spawn_turn")
@@ -1025,18 +865,12 @@ class SendMessageViewTests(TestCase):
         self._patch_codex(mock_codex)
         project = _make_project(extra_system_prompt="Use project fixtures.")
         metadata = SessionMetadata.objects.create(thread_id="abc", cwd="/repo", project=project)
-        cases = (
-            (False, False, False),
-            (True, False, False),
-            (True, True, False),
-            (True, False, True),
-            (True, True, True),
-        )
-        for override, (auto_pr, plan_mode, image_only) in product(
+        cases = ((False, False), (True, False), (True, True))
+        for override, (auto_pr, image_only) in product(
             (None, "Use my Hitch workflow.\nKeep explanations brief.", ""), cases
         ):
             with (
-                self.subTest(override=override, auto_pr=auto_pr, plan=plan_mode, image=image_only),
+                self.subTest(override=override, auto_pr=auto_pr, image=image_only),
                 tempfile.TemporaryDirectory() as raw,
                 override_settings(CODEX_EVENTS_DIR=Path(raw)),
             ):
@@ -1051,7 +885,7 @@ class SendMessageViewTests(TestCase):
                 )
                 mock_spawn.reset_mock()
                 prompt = "" if image_only else "Continue this.\n\nKeep this user text intact."
-                data: dict[str, Any] = {"prompt": prompt, "plan_mode": str(plan_mode).lower()}
+                data: dict[str, Any] = {"prompt": prompt}
                 if image_only:
                     data["input_images"] = SimpleUploadedFile("screen.png", _PNG_BYTES, content_type="image/png")
 
@@ -1061,12 +895,10 @@ class SendMessageViewTests(TestCase):
                 expected: dict[str, Any] = {
                     "developer_instructions": "Use personal conventions.\n\nUse project fixtures.",
                     "hitch_extra_instructions": hitch_instructions_for_turn(
-                        override, auto_pr_enabled=auto_pr, plan_mode=plan_mode
+                        override, auto_pr_enabled=auto_pr
                     ),
                 }
-                if plan_mode:
-                    expected.update(plan_mode=True, model="gpt-5")
-                if auto_pr and not plan_mode and override != "":
+                if auto_pr and override != "":
                     expected.update(agent_kind=agent_tasks.PR_PUBLISH_AGENT_KIND, user_message_index=0)
                 if image_only:
                     image_paths = mock_spawn.call_args.kwargs["input_image_paths"]
@@ -1158,243 +990,6 @@ class SendMessageViewTests(TestCase):
         self.assertEqual(response.status_code, 302)
         self.assertEqual(mock_spawn.call_args.kwargs["approval_mode"], "auto_review")
 
-    @patch("hitch.main.repos.discover_repos")
-    @patch("hitch.main.runtime.codex_pool._spawn_turn")
-    @patch("hitch.main.views.common.Codex")
-    def test_plan_routing_to_spawn_matrix(
-        self,
-        mock_codex: MagicMock,
-        mock_spawn: MagicMock,
-        mock_discover: MagicMock,
-    ) -> None:
-        mock_discover.return_value = [Path("/repo")]
-        cases: list[
-            tuple[str, dict[str, str], str | None, str | None, bool, dict[str, Any]]
-        ] = [
-            (
-                "explicit plan mode",
-                {"prompt": "make a migration plan", "plan_mode": "true"},
-                None,
-                "gpt-5.4",
-                False,
-                {
-                    "prompt": "make a migration plan",
-                    "model": "gpt-5.4",
-                    "plan_mode": True,
-                },
-            ),
-            (
-                "resolved pending default is recomputed",
-                {
-                    "prompt": "follow up",
-                    "plan_mode": "true",
-                    "default_plan_mode": "true",
-                },
-                "resolved",
-                "gpt-5.4",
-                False,
-                {"prompt": "follow up"},
-            ),
-            (
-                "pending follow-up defaults to plan mode",
-                {"prompt": "tighten the QA part"},
-                "pending",
-                "gpt-5.4",
-                False,
-                {
-                    "prompt": "tighten the QA part",
-                    "model": "gpt-5.4",
-                    "plan_mode": True,
-                },
-            ),
-            (
-                "explicit toggle off does not leave pending plan mode",
-                {
-                    "prompt": "ship it without more planning",
-                    "default_plan_mode": "true",
-                    "plan_mode_explicit": "true",
-                },
-                "pending",
-                "gpt-5.4",
-                False,
-                {
-                    "prompt": "ship it without more planning",
-                    "model": "gpt-5.4",
-                    "plan_mode": True,
-                },
-            ),
-            (
-                "pending default keeps plan mode",
-                {
-                    "prompt": "tighten the QA part",
-                    "plan_mode": "true",
-                    "default_plan_mode": "true",
-                },
-                "pending",
-                "gpt-5.4",
-                False,
-                {
-                    "prompt": "tighten the QA part",
-                    "model": "gpt-5.4",
-                    "plan_mode": True,
-                },
-            ),
-            (
-                "pending default without model falls back",
-                {
-                    "prompt": "tighten the QA part",
-                    "plan_mode": "true",
-                    "default_plan_mode": "true",
-                },
-                "pending",
-                None,
-                False,
-                {"prompt": "tighten the QA part"},
-            ),
-            (
-                "active plan mode without proposed plan stays in plan mode",
-                {"prompt": "now give me the plan"},
-                "active",
-                "gpt-5.4",
-                False,
-                {
-                    "prompt": "now give me the plan",
-                    "model": "gpt-5.4",
-                    "plan_mode": True,
-                },
-            ),
-            (
-                "explicit toggle off leaves active plan mode without proposed plan",
-                {
-                    "prompt": "answer directly",
-                    "default_plan_mode": "true",
-                    "plan_mode_explicit": "true",
-                },
-                "active",
-                "gpt-5.4",
-                False,
-                {
-                    "prompt": "answer directly",
-                    "model": "gpt-5.4",
-                    "collaboration_mode": "default",
-                },
-            ),
-            (
-                "approval prompt enters default collaboration",
-                {
-                    "prompt": "Implement the plan.",
-                    "plan_mode": "true",
-                    "default_plan_mode": "true",
-                },
-                "pending",
-                "gpt-5.4",
-                False,
-                {
-                    "prompt": "Implement the plan.",
-                    "model": "gpt-5.4",
-                    "collaboration_mode": "default",
-                },
-            ),
-            (
-                "posted default collaboration wins over plan default",
-                {
-                    "prompt": "Implement the plan.",
-                    "collaboration_mode": "default",
-                    "plan_mode": "true",
-                    "default_plan_mode": "true",
-                },
-                "pending",
-                "gpt-5.4",
-                False,
-                {
-                    "prompt": "Implement the plan.",
-                    "model": "gpt-5.4",
-                    "collaboration_mode": "default",
-                },
-            ),
-            (
-                "approve action enters default collaboration",
-                {
-                    "prompt": "Implement the plan.",
-                    "plan_action": "approve",
-                    "plan_mode": "true",
-                    "default_plan_mode": "true",
-                },
-                "pending",
-                "gpt-5.4",
-                False,
-                {
-                    "prompt": "Implement the plan.",
-                    "model": "gpt-5.4",
-                    "collaboration_mode": "default",
-                },
-            ),
-            (
-                "auto-pr approve action marks implementation turn",
-                {
-                    "prompt": "Implement the plan.",
-                    "plan_action": "approve",
-                    "plan_mode": "true",
-                    "default_plan_mode": "true",
-                },
-                "pending",
-                "gpt-5.4",
-                True,
-                {
-                    "prompt": "Implement the plan.",
-                    "hitch_extra_instructions": hitch_instructions_for_turn(
-                        None,
-                        auto_pr_enabled=True,
-                    ),
-                    "model": "gpt-5.4",
-                    "collaboration_mode": "default",
-                    "agent_kind": agent_tasks.PR_PUBLISH_AGENT_KIND,
-                    "user_message_index": 1,
-                },
-            ),
-            (
-                "revise action stays in plan mode",
-                {"prompt": "Revise the plan.", "plan_action": "revise"},
-                "pending",
-                "gpt-5.4",
-                False,
-                {
-                    "prompt": "Revise the plan.",
-                    "model": "gpt-5.4",
-                    "plan_mode": True,
-                },
-            ),
-        ]
-
-        for label, data, rollout, model, auto_pr_enabled, expected in cases:
-            with self.subTest(label=label):
-                SessionMetadata.objects.all().delete()
-                rollout_path = None
-                if rollout == "pending":
-                    rollout_path = str(self._make_pending_plan_rollout())
-                elif rollout == "active":
-                    rollout_path = str(self._make_active_plan_mode_rollout_without_plan())
-                elif rollout == "resolved":
-                    rollout_path = str(self._make_resolved_plan_rollout())
-                else:
-                    self.assertIsNone(rollout)
-                if auto_pr_enabled:
-                    SessionMetadata.objects.create(
-                        thread_id="abc",
-                        cwd="/repo",
-                        auto_pr_enabled=True,
-                    )
-                self._patch_codex(mock_codex, model=model, path=rollout_path)
-                mock_spawn.reset_mock()
-
-                response = self.client.post(
-                    reverse("send_message", kwargs={"session_id": "abc"}),
-                    data=data,
-                )
-
-                self.assertEqual(response.status_code, 302)
-                self._assert_follow_up_spawn(mock_spawn, **expected)
-
     @patch("hitch.main.repos.discover_repos", return_value=[Path("/repo")])
     @patch("hitch.main.runtime.codex_pool._spawn_turn")
     @patch("hitch.main.views.common.Codex")
@@ -1408,108 +1003,6 @@ class SendMessageViewTests(TestCase):
         )
         self.assertEqual(response.status_code, 302)
         self.assertEqual(mock_spawn.call_args.kwargs["agent_kind"], "pr_publish")
-
-    @patch("hitch.main.repos.discover_repos")
-    @patch("hitch.main.runtime.codex_pool._spawn_turn")
-    @patch("hitch.main.views.common.Codex")
-    def test_follow_up_after_plan_mode_discussion_stays_in_plan_mode(
-        self,
-        mock_codex: MagicMock,
-        mock_spawn: MagicMock,
-        mock_discover: MagicMock,
-    ) -> None:
-        mock_discover.return_value = [Path("/repo")]
-        CodexInstance.objects.create(
-            pid=os.getpid(),
-            thread_id="abc",
-            cwd="/repo",
-            prompt="Talk through the shape.",
-            events_path="/tmp/events.jsonl",
-            status=CodexInstance.STATUS_COMPLETED,
-            plan_mode=True,
-        )
-        self._patch_codex(
-            mock_codex,
-            model="gpt-5.4",
-            path=str(self._make_plan_discussion_rollout()),
-        )
-
-        response = self.client.post(
-            reverse("send_message", kwargs={"session_id": "abc"}),
-            data={"prompt": "yes, make that the plan"},
-        )
-
-        self.assertEqual(response.status_code, 302)
-        self._assert_follow_up_spawn(
-            mock_spawn,
-            prompt="yes, make that the plan",
-            model="gpt-5.4",
-            plan_mode=True,
-        )
-
-
-
-
-
-
-
-
-
-
-
-    @patch("hitch.main.repos.discover_repos")
-    @patch("hitch.main.runtime.codex_pool._spawn_turn")
-    @patch("hitch.main.views.common.Codex")
-    def test_plan_mode_model_resolution_matrix(
-        self,
-        mock_codex: MagicMock,
-        mock_spawn: MagicMock,
-        mock_discover: MagicMock,
-    ) -> None:
-        mock_discover.return_value = [Path("/repo")]
-        cases = [
-            ("saved cookie", {_MODEL_COOKIE: "gpt-saved"}, [], "gpt-saved", 302),
-            (
-                "default model",
-                {},
-                [_make_model("gpt-default", is_default=True)],
-                "gpt-default",
-                302,
-            ),
-            ("unresolved", {}, [], None, 400),
-            ("session override", {}, [], "gpt-session", 302),
-        ]
-
-        for label, cookies, models, expected_model, expected_status in cases:
-            with self.subTest(label=label):
-                if label == "session override":
-                    SessionMetadata.objects.update_or_create(
-                        thread_id="abc", defaults={"cwd": "/repo", "model": "gpt-session", "reasoning_effort": "high"},
-                    )
-                client = Client()
-                self._patch_codex(mock_codex, model=None, models=models)
-                mock_spawn.reset_mock()
-                if cookies:
-                    _seed_cookies(client, **cookies)
-
-                response = client.post(
-                    reverse("send_message", kwargs={"session_id": "abc"}),
-                    data={"prompt": "make a migration plan", "plan_mode": "true"},
-                )
-
-                self.assertEqual(response.status_code, expected_status)
-                if expected_model is None:
-                    self.assertContains(
-                        response, "plan mode requires a model", status_code=400
-                    )
-                    mock_spawn.assert_not_called()
-                else:
-                    self._assert_follow_up_spawn(
-                        mock_spawn,
-                        prompt="make a migration plan",
-                        model=expected_model,
-                        plan_mode=True,
-                    )
 
     @patch("hitch.main.repos.discover_repos")
     @patch("hitch.main.runtime.codex_pool._spawn_turn")
@@ -1533,32 +1026,7 @@ class SendMessageViewTests(TestCase):
                 "prompt is required",
                 False,
             ),
-            (
-                {"prompt": "Implement the plan.", "plan_action": "ship"},
-                "/repo",
-                "invalid plan action",
-                "invalid plan action",
-                False,
-            ),
-            (
-                {"prompt": "hi", "collaboration_mode": "pair"},
-                "/repo",
-                "invalid collaboration mode",
-                "invalid collaboration mode",
-                False,
-            ),
-            (
-                {
-                    "prompt": "hi",
-                    "collaboration_mode": "default",
-                    "plan_mode": "true",
-                    "plan_mode_explicit": "true",
-                },
-                "/repo",
-                "collaboration conflicts with explicit plan mode",
-                "collaboration mode conflicts with plan mode",
-                False,
-            ),
+            ({"prompt": "Revise", "plan_action": "revise"}, "/repo", "stale plan", "Plan mode has been removed", False),
             ({"prompt": "hi"}, None, "thread without cwd", "thread has no cwd", True),
             # The session list shows every thread the app-server knows about,
             # so a resumed thread's cwd can point outside the discover_repos()

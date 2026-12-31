@@ -345,7 +345,6 @@ class CodexInstance(HostOwned):
     # True only for turns launched through the browser approval handler.
     approval_mode_live_editable = models.BooleanField(default=False)
     web_search_mode = models.CharField(max_length=16, blank=True, default="")
-    plan_mode = models.BooleanField(default=False)
     events_path = models.CharField(max_length=4096)
     status = models.CharField(max_length=32, choices=STATUS_CHOICES, default=STATUS_STARTING)
     started_at = models.DateTimeField(auto_now_add=True)

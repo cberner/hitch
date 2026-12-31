@@ -14,9 +14,8 @@ defaults. Service tiers are outside this feature's scope.
   to those supported by the selected model. Validate the pair when saving.
   Resolve Model default to the model's advertised default effort.
 - `MODEL-persistence`: Save the pair together in session metadata. All subsequent
-  visible coding turns, including Plan, review, and PR follow-ups, use it. Plan
-  turns use medium only when no effort was selected. Existing sessions without
-  an override retain their previous model selection behavior.
+  visible coding turns, including review and PR follow-ups, use it. Existing
+  sessions without an override retain their previous model selection behavior.
 - `MODEL-live`: Forward changes to the owning worker's current turn through
   `turn/settings/update`. Never resume a second writer to change live settings.
   Require Codex's applied acknowledgement before reporting a live update.

@@ -92,12 +92,7 @@ from hitch.main.sessions.session_entry_display import (
     _task_plan_context,
     _trim_in_progress_turn,
 )
-from hitch.main.sessions.session_pr_plan import (
-    _ROLLOUT_COLLABORATION_MODE_NOT_PROVIDED,
-    _mark_pending_plan_actions,
-    _registered_pr_url,
-    _thread_plan_mode_state,
-)
+from hitch.main.sessions.session_pr import _registered_pr_url
 from hitch.main.sessions.session_resume import (
     _metadata_resume_for_inactive_session,
     _pending_resume_for_active_session,
@@ -106,7 +101,6 @@ from hitch.main.sessions.session_resume import (
     _stored_model_config_for_session,
 )
 from hitch.main.sessions.session_settings import (
-    _PLAN_MODE_REASONING_EFFORT,
     _current_disk_usage_max_percent,
     _effective_approval_mode,
     _effective_approval_mode_for_session,
@@ -188,10 +182,6 @@ _NAME_MAX_LEN = session_index.SESSION_NAME_MAX_LEN
 _PROJECT_NAME_MAX_LEN = 200
 
 _MAX_BIGAUTOFIELD = 2**63 - 1
-
-_PLAN_APPROVAL_PROMPT = "Implement the plan."
-
-_PLAN_REVISION_PROMPT = "Revise the plan."
 
 _SESSION_HISTORY_MIN_BYTES = 2 * 1024 * 1024
 
@@ -584,10 +574,9 @@ def _render_session_detail(
         resolved_settings = _resolved_settings(request, models_data)
         settings = resolved_settings.values
         cookie_updates = resolved_settings.cookie_updates
-        plan_model = _plan_mode_model_from_models(resumed, settings, models_data)
     else:
 
-        def _read_for_detail(codex: Codex) -> tuple[Any, Any, list[Any], Any, Any]:
+        def _read_for_detail(codex: Codex) -> tuple[Any, Any, list[Any], Any]:
             nonlocal unstarted_instance
             # Display reads must not resume the thread: newer Codex runtimes
             # grant resume an exclusive writer lease needed by the worker.
@@ -614,27 +603,20 @@ def _render_session_detail(
                             enable_memories=initial_settings.enable_memories
                         )
                         resolved_settings = _resolved_settings(request, models_data)
-                        plan_model = _plan_mode_model_from_models(
-                            pending_resume, resolved_settings.values, models_data
-                        )
                         return (
                             pending_resume,
                             pending_resume.thread,
                             models_data,
                             resolved_settings,
-                            plan_model,
                         )
                 raise
             thread = resumed.thread
-            models_data = _models_for_plan_mode_fallback(codex)
+            models_data = _models_for_session_detail(codex)
             resolved_settings = _resolved_settings(request, models_data)
-            plan_model = _plan_mode_model_from_models(
-                resumed, resolved_settings.values, models_data
-            )
-            return resumed, thread, models_data, resolved_settings, plan_model
+            return resumed, thread, models_data, resolved_settings
 
         # Reuse a warm reader without retaining a thread writer in the pool.
-        resumed, thread, models_data, resolved_settings, plan_model = (
+        resumed, thread, models_data, resolved_settings = (
             app_server_pool.run_borrowed_op_with_retry(
                 Codex,
                 _read_for_detail,
@@ -743,19 +725,6 @@ def _render_session_detail(
             active_turn_unresolved=active_turn_unresolved,
             active_stream_owns_turn=active_stream_owns_turn,
         )
-    plan_mode_state = _thread_plan_mode_state(
-        session_id,
-        thread,
-        entries,
-        active_instance=active_instance,
-        latest_collaboration_mode=(
-            rollout_data.latest_collaboration_mode
-            if rollout_data is not None
-            else _ROLLOUT_COLLABORATION_MODE_NOT_PROVIDED
-        ),
-    )
-    default_plan_mode = plan_mode_state.active
-    _mark_pending_plan_actions(entries, enabled=plan_mode_state.awaiting_approval)
     if rollout_data is not None:
         session_token_usage = (
             token_usage._format_session_token_usage(rollout_data.latest_token_usage)
@@ -810,11 +779,7 @@ def _render_session_detail(
     active_reasoning = string_value(
         getattr(active_instance, "reasoning_effort", None)
     )
-    active_config_present = active_instance is not None and bool(
-        active_model
-        or active_reasoning
-        or getattr(active_instance, "plan_mode", False)
-    )
+    active_config_present = active_instance is not None and bool(active_model or active_reasoning)
     resumed_config_present = bool(resumed_model or resumed_reasoning)
     needs_recorded_model_config = not (
         active_config_present or resumed_config_present
@@ -824,7 +789,6 @@ def _render_session_detail(
         and active_reasoning
         and not active_model
         and not resumed_model
-        and not getattr(active_instance, "plan_mode", False)
     )
     if not history_paginated and rollout_model_config is None and (
         needs_recorded_model_config or active_default_model_unresolved
@@ -943,15 +907,10 @@ def _render_session_detail(
                 settings,
                 selected_model,
                 selected_effort,
-                metadata.model if metadata is not None and metadata.model else plan_model,
                 cwd=thread_cwd or "",
                 approval_mode=approval_mode,
-                plan_effort=metadata.reasoning_effort if metadata is not None and metadata.model else None,
             ),
             "input_image_accept": _INPUT_IMAGE_ACCEPT,
-            "default_plan_mode": default_plan_mode,
-            "plan_approval_prompt": _PLAN_APPROVAL_PROMPT,
-            "plan_revision_prompt": _PLAN_REVISION_PROMPT,
             "pr_url": pr_url,
             "session_stage": stage_context,
             "status_bullets": agent_status.for_thread(session_id),
@@ -1365,14 +1324,11 @@ def _next_message_config(
     settings: SettingsValues,
     model: str,
     reasoning: str,
-    plan_model: str | None,
     *,
     cwd: str,
     approval_mode: str | None = None,
-    plan_effort: str | None = None,
 ) -> list[dict[str, str]]:
     """Return the settings that will govern the next submitted message."""
-    plan_model_value = plan_model or "Unknown"
     sandbox_value = _option_label(
         _SANDBOX_POLICY_OPTIONS,
         _effective_sandbox_policy_for_cwd(settings, cwd),
@@ -1383,27 +1339,11 @@ def _next_message_config(
     )
     web_search_value = _web_search_mode_label(settings.web_search_mode)
     return [
-        {"label": "model", "value": model, "plan_value": plan_model_value},
-        {
-            "label": "reasoning",
-            "value": reasoning,
-            "plan_value": plan_effort or _PLAN_MODE_REASONING_EFFORT.value,
-        },
-        {
-            "label": "sandbox",
-            "value": sandbox_value,
-            "plan_value": sandbox_value,
-        },
-        {
-            "label": "approval",
-            "value": approval_value,
-            "plan_value": approval_value,
-        },
-        {
-            "label": "web search",
-            "value": web_search_value,
-            "plan_value": web_search_value,
-        },
+        {"label": "model", "value": model},
+        {"label": "reasoning", "value": reasoning},
+        {"label": "sandbox", "value": sandbox_value},
+        {"label": "approval", "value": approval_value},
+        {"label": "web search", "value": web_search_value},
     ]
 
 
@@ -1421,8 +1361,6 @@ def _session_model_and_reasoning(
     active_reasoning = string_value(
         getattr(active_instance, "reasoning_effort", None)
     )
-    if active_instance is not None and getattr(active_instance, "plan_mode", False):
-        return active_model or "Unknown", active_reasoning or _PLAN_MODE_REASONING_EFFORT.value
     if active_model or active_reasoning:
         # A blank active model means Codex resolves its default for this turn.
         if active_reasoning and not active_model:
@@ -1660,6 +1598,11 @@ def _posted_input_image_uploads(request: HttpRequest) -> list[UploadedFile]:
         if isinstance(upload, UploadedFile)
     ]
 
+def _is_retired_plan_submission(request: HttpRequest) -> bool:
+    # A stale planning form must never silently start an implementation turn.
+    return bool(request.POST.get("plan_action")) or request.POST.get("plan_mode", "").strip().lower() == "true"
+
+
 def _has_input_image_uploads(request: HttpRequest) -> bool:
     return bool(_posted_input_image_uploads(request))
 
@@ -1744,27 +1687,11 @@ def _cleanup_saved_input_images(paths: Iterable[str]) -> None:
             with contextlib.suppress(OSError):
                 image_path.parent.rmdir()
 
-def _plan_mode_model_from_models(
-    resumed: Any, settings: SettingsValues, models_data: list[Any]
-) -> str | None:
-    resumed_model = getattr(resumed, "model", "")
-    if isinstance(resumed_model, str) and resumed_model.strip():
-        return resumed_model.strip()
-    if settings.model:
-        valid_ids = {m.id for m in models_data}
-        if not valid_ids or settings.model in valid_ids:
-            return settings.model
-    default_model = next((m for m in models_data if m.is_default), None)
-    if default_model is None and models_data:
-        default_model = models_data[0]
-    model_id = getattr(default_model, "id", "") if default_model is not None else ""
-    return model_id if isinstance(model_id, str) and model_id else None
-
-def _models_for_plan_mode_fallback(codex: Codex) -> list[Any]:
+def _models_for_session_detail(codex: Codex) -> list[Any]:
     try:
         return caches._models_data_from_codex(codex)
     except Exception:
-        logger.exception("failed to fetch models for plan mode fallback")
+        logger.exception("failed to fetch models for session detail")
         return []
 
 def _thread_cwd(thread: Any) -> str | None:
