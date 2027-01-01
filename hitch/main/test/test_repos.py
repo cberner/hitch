@@ -30,6 +30,26 @@ class HermeticGitEnvTests(TestCase):
 
 
 class DiscoverReposTests(TestCase):
+    def test_project_sync_protects_existing_paths_and_rejects_nonportable_origins(self) -> None:
+        with tempfile.TemporaryDirectory() as raw, patch.dict(os.environ, {"HOME": raw}):
+            home = Path(raw)
+            path = home / ".hitch/projects/checkout"
+            _init_repo(path)
+            origin = "git@example.org:team/repo.git"
+            _git(path, "remote", "add", "origin", origin)
+            self.assertEqual(repos.clone_origin(str(path)), origin)
+            for url in ("/local/repo", "https://token@example.org/repo", "file:///repo", "ext::tool"):
+                _git(path, "remote", "set-url", "origin", url)
+                self.assertFalse(repos.clone_origin(str(path)))
+            (path.parent / "alias").symlink_to(home / "missing")
+            for dest in ("checkout", "alias", "src/other", "/outside", "../other", "..", ".git", ""):
+                with self.subTest(path=dest), self.assertRaises(repos.ProjectSyncError):
+                    repos.clone_project(origin, dest)
+            self.assertEqual((path / "README.md").read_text(), "hello\n")
+            with patch.object(repos, "run_git", side_effect=GitCommandError), self.assertRaises(repos.ProjectSyncError):
+                repos.clone_project(origin, "other")
+            self.assertFalse((path.parent / "other").exists())
+
     def _mk_repo(self, path: Path) -> None:
         path.mkdir(parents=True, exist_ok=True)
         (path / ".git").mkdir()
@@ -39,6 +59,14 @@ class DiscoverReposTests(TestCase):
             home = Path(raw_home)
             self._mk_repo(home / "proj")
             self.assertEqual(discover_repos(home), [home / "proj"])
+
+    def test_discovers_synced_projects_without_scanning_other_deep_directories(self) -> None:
+        with tempfile.TemporaryDirectory() as raw_home:
+            home = Path(raw_home)
+            synced = home / ".hitch/projects/Project Name"
+            self._mk_repo(synced)
+            self._mk_repo(home / "other/projects/ignored")
+            self.assertEqual(discover_repos(home), [synced])
 
     def test_returns_empty_when_home_missing(self) -> None:
         with tempfile.TemporaryDirectory() as raw_home:

@@ -532,6 +532,18 @@ class NewSessionViewTests(TestCase):
         self.assertContains(response, '<option value="/repo" selected>')
         self.assertNotContains(response, f'value="{project.pk}" selected')
 
+    @patch("hitch.main.repos.discover_repos", return_value=[Path("/repo"), Path("/other")])
+    @patch("hitch.main.views.common.Codex")
+    def test_remembered_bare_repo_takes_precedence_over_first_project(
+        self, mock_codex: MagicMock, _mock_discover: MagicMock
+    ) -> None:
+        _make_project()
+        _setup_codex(mock_codex)
+        _seed_cookies(self.client, hitch_last_selected_repo="/other")
+        response = self.client.get(reverse("new_session"))
+        self.assertContains(response, 'value="__bare_repo__" selected')
+        self.assertContains(response, '<option value="/other" selected>')
+
     @patch("hitch.main.repos.discover_repos", return_value=[Path("/other")])
     @patch("hitch.main.views.common.Codex")
     def test_new_session_page_rejects_unavailable_bare_repo_cwd(
@@ -1152,6 +1164,49 @@ class NewSessionViewTests(TestCase):
         )
         remember_initial_prompt("Initial prompt", "active")
         self.assertEqual(RecentPrompt.objects.latest("pk").project, project)
+
+    @override_settings(HITCH_HOSTS=["local", "remote"], HITCH_HOST_ID="local")
+    @patch("hitch.main.repos.discover_repos", return_value=[])
+    @patch("hitch.main.caches._start_models_refresh_thread")
+    def test_sync_on_empty_host_browser(self, _refresh: MagicMock, _discover: MagicMock) -> None:
+        from playwright.sync_api import Error as PlaywrightError
+        from playwright.sync_api import expect, sync_playwright
+
+        with override_settings(HITCH_HOST_ID="remote"):
+            project = _make_project()
+        response = self.client.get("/sessions/new/?host=local")
+        with sync_playwright() as playwright:
+            try:
+                browser = playwright.chromium.launch(headless=True)
+            except PlaywrightError as exc:
+                self.skipTest(f"playwright browser unavailable: {exc}")
+            try:
+                page = browser.new_page(viewport={"width": 375, "height": 812})
+                page.route("**/sessions/new/", lambda r: r.fulfill(content_type="text/html", body=response.content))
+                page.goto("http://testserver/sessions/new/")
+                sync = page.get_by_role("button", name="Sync")
+                start = page.locator("[data-new-session-submit]")
+                project_select = page.locator("[data-new-session-project]")
+                expect(project_select).to_have_value(str(project.pk))
+                expect(start).to_be_disabled()
+                page.locator("#new-session-prompt").fill("keep this draft")
+                page.route("**/projects/sync/?host=local", lambda r: r.fulfill(status=400, json={"error": "Failed"}))
+                sync.click()
+                expect(page.get_by_role("alert")).to_have_text("Failed")
+                expect(start).to_be_disabled()
+                project_select.select_option("__bare_repo__")
+                expect(sync).to_be_hidden()
+                expect(start).to_be_disabled()
+                project_select.select_option(str(project.pk))
+                page.route("**/projects/sync/?host=local", lambda r: r.fulfill(json={"repo": "/repo"}))
+                sync.click()
+                expect(start).to_be_enabled()
+                expect(sync).to_be_hidden()
+                expect(page.locator("#new-session-prompt")).to_have_value("keep this draft")
+                project_select.select_option("__bare_repo__")
+                expect(page.locator("#new-session-cwd")).to_have_value("/repo")
+            finally:
+                browser.close()
 
     @patch("hitch.main.repos.discover_repos", return_value=[])
     @patch("hitch.main.views.common.Codex")

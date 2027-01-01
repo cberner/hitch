@@ -39,6 +39,11 @@ Status: Implemented
   it without changing the prompt.
 - `NS-host` In [multi-host deployments](multiple-hosts.md), preselect the least
   loaded eligible host and let the user override it in an Execution host
-  dropdown directly below Project, with matching styling. Discover projects,
-  bare repositories, models and worktrees on that host. Side questions stay
-  on the main chat's host.
+  dropdown directly below Project, with matching styling. Discover bare
+  repositories, models and worktrees on that host. Side questions stay on
+  the main chat's host.
+- `NS-sync` List all projects across execution hosts. For a project without a
+  checkout on the selected host, show a red **Sync** button to the right of
+  Project and disable Start session. Sync clones and links the checkout without
+  submitting or resetting the form. On success hide Sync and enable Start.
+  On failure show the error and keep Start disabled for that project.

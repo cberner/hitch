@@ -86,6 +86,7 @@ urlpatterns = [
         name="update_visible_session_projects",
     ),
     path("projects/new/", settings_views.new_project, name="new_project"),
+    path("projects/sync/", settings_views.sync_project, name="sync_project"),
     path("projects/edit/", settings_views.edit_project, name="edit_project"),
     path("sessions/new/", new_session.new_session, name="new_session"),
     path(

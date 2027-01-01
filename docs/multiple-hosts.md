@@ -91,8 +91,13 @@ port, database file, database credentials or network filesystem.
    overrides the choice and reloads the machine's repositories and models.
    The form submits to the displayed host even if loads change. If all
    linked hosts are offline, choose another project or wait for a host to
-   return. Switching to a host without the selected checkout requires a
-   new project or bare repository selection.
+   return. You can select any project on the displayed host. If it has no
+   checkout there, click **Sync** beside Project before starting the session.
+   The target host needs Git access to the project's SSH or HTTPS origin.
+   Sync clones into `~/.hitch/projects/<name>` under the target Hitch account
+   and links the new checkout. The directory name is the Hitch project name,
+   regardless of where the source checkout lives. If that path already exists,
+   use **Link to** in Create project to link the checkout explicitly.
 3. Open any session from the combined list. Its original daemon handles
    worktrees, streaming, follow-ups, recovery and cleanup. Profile and Usage
    offer a host selector for local operations and account information.
