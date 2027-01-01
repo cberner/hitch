@@ -5,7 +5,8 @@ Status: Implemented
 ## Overview
 
 The session transcript keeps the agent's narrative visible while reducing the
-space used by repetitive reasoning, command, file-change, and web-search activity.
+space used by repeated reasoning, commands, file changes, web searches,
+MCP tool calls, and Hitch async tool calls.
 
 ## Requirements
 
@@ -192,7 +193,9 @@ space used by repetitive reasoning, command, file-change, and web-search activit
   transcripts. Omit it from conversation reads and pending user bubbles. Identify
   these inputs by their Hitch client IDs. Preserve user text and untagged history.
 - `ST-activity-runs`: Each consecutive run of two or more Reasoning, Command,
-  File change, and Web search messages is rendered as one collapsible group.
+  File change, Web search, MCP tool call, and Hitch Async Toolcall messages
+  is rendered as one collapsible group. Count the two tool call types
+  separately. A watch input can join activity on either side of it.
   Thinking messages and every other transcript entry end the current group.
 - `ST-latest-default`: Activity groups are collapsed by default. A collapsed
   group shows its count, its toggle, and only its latest message; expanding the

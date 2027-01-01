@@ -1092,7 +1092,7 @@ def _attach_lazy_intermediate_context(
     if not enabled or rollout_state is None:
         return
     for entry_index, entry in enumerate(entries):
-        if entry.get("kind") != "intermediate":
+        if entry.get("kind") != "intermediate" or entry.get("partial_activity"):
             entries[entry_index] = _lazy_command_preview(entry, session_id)
             continue
         # An active rollout changes throughout the turn. Caching its full
@@ -1168,6 +1168,9 @@ def _cache_intermediate_detail(
         "reasoning_count": entry.get("reasoning_count", 0),
         "command_count": entry.get("command_count", 0),
         "web_search_count": entry.get("web_search_count", 0),
+        "file_change_count": entry.get("file_change_count", 0),
+        "mcp_tool_call_count": entry.get("mcp_tool_call_count", 0),
+        "hitch_async_count": entry.get("hitch_async_count", 0),
         "item_count": entry.get("item_count", 0),
         "items": entry.get("items", []),
         "earlier_items": entry.get("earlier_items", []),

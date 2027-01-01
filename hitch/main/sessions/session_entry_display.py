@@ -26,6 +26,7 @@ from hitch.main.runtime.turn_errors import is_model_connection_failure
 from hitch.main.sessions import session_index
 from hitch.main.sessions.agent_tasks import PR_WATCH_AGENT_KIND, initial_message_id
 from hitch.main.sessions.entry_render import (
+    activity_run,
     collapse_flat_entries,
     render_entries,
 )
@@ -76,10 +77,17 @@ def _trim_in_progress_turn(
         return entries
     if active_turn_unresolved and active is not None:
         return []
-    active_turn_start = _active_turn_start_index(entries, active)
-    if active_turn_start is not None:
-        return entries[:active_turn_start]
-    return entries
+    boundary = _active_turn_start(entries, active)
+    if boundary is None:
+        return entries
+    index, offset = boundary
+    kept = entries[:index]
+    if offset:
+        # A watch turn can start midway through a run. Its lazy URL would
+        # fetch the whole group, including entries owned by the live stream.
+        prefix = activity_run(entries[index]["items"][:offset])
+        kept.append({**prefix, "partial_activity": True})
+    return kept
 
 
 _STREAM_USER_MESSAGE_MARKER = b'"userMessage"'
@@ -107,7 +115,7 @@ def _active_stream_owns_turn(active: CodexInstance | None) -> bool:
 
 def _entries_include_active_turn(entries: list[dict[str, Any]], active: CodexInstance | None) -> bool:
     """Return whether rollout-rendered entries contain the active boundary."""
-    return _active_turn_start_index(entries, active) is not None
+    return _active_turn_start(entries, active) is not None
 
 
 def _mark_active_history_user_entries(entries: list[dict[str, Any]], active: CodexInstance | None) -> None:
@@ -131,20 +139,23 @@ def _mark_active_history_user_entries(entries: list[dict[str, Any]], active: Cod
         )
 
 
-def _active_turn_start_index(entries: list[dict[str, Any]], active: CodexInstance | None) -> int | None:
+def _active_turn_start(entries: list[dict[str, Any]], active: CodexInstance | None) -> tuple[int, int] | None:
+    """Return the entry index and offset within a group for the active input."""
     active_text = _active_user_message_text(active)
     if active is None or not active_text:
         return None
     expected_id = initial_message_id(active.pk, active.agent_kind)
     for index in range(len(entries) - 1, -1, -1):
         entry = entries[index]
-        if entry.get("type") == "hitchAsyncTool" and entry.get("client_id") == expected_id:
-            return index
+        if entry.get("hitch_async_count") or entry.get("type") == "hitchAsyncTool":
+            for offset, item in enumerate(entry.get("items", [entry])):
+                if item.get("client_id") == expected_id:
+                    return index, offset
         active_marker = entry.get("_hitch_active_user")
         if entry.get("kind") == "user" and (
             active_marker is True or ("_hitch_active_user" not in entry and entry.get("text") == active_text)
         ):
-            return index
+            return index, 0
     return None
 
 

@@ -63,7 +63,7 @@ class SessionDetailFastPathTests(TestCase):
             *(_rollout_line("event_msg", {"type": "item_completed", "item": {
                 "type": "UserMessage", "client_id": client_id, "content": [{"type": "text", "text": ""}],
             }}, timestamp=active.started_at.isoformat())
-              for client_id in ("hitch-async-quota-123", f"hitch-async-pr-instance-{active.pk}")),
+              for client_id in ("hitch-async-quota-1", "hitch-async-quota-2", f"hitch-async-pr-instance-{active.pk}")),
         ])
         SessionMetadata.objects.create(thread_id=active.thread_id, codex_path=str(path))
         self.assertEqual([e["text"] for e in rollout_module.conversation_entries(path)],
@@ -78,9 +78,15 @@ class SessionDetailFastPathTests(TestCase):
                 self.assertContains(response, "[Hitch quota] pasted by user")
                 self.assertContains(response, '<span class="role">User</span>', count=1)
                 self.assertNotContains(response, "Private PR notice")
-                self.assertContains(response, "Hitch Async Toolcall", count=1 if running else 2)
-                self.assertContains(response, '<span class="detail">hitch.quota</span>')
-                self.assertContains(response, '<span class="detail">hitch.pr</span>', count=0 if running else 1)
+                self.assertContains(response, f"{2 if running else 3} Hitch async tool calls")
+                if running:
+                    self.assertContains(response, '<span class="detail">hitch.quota</span>', count=2)
+                    self.assertNotContains(response, '<span class="detail">hitch.pr</span>')
+                else:
+                    self.assertContains(response, '<span class="detail">hitch.pr</span>', count=1)
+                    detail = self.client.get(reverse("session_intermediate", args=[active.thread_id, 1]))
+                    self.assertContains(detail, "Hitch Async Toolcall", count=3)
+                    self.assertContains(detail, '<span class="detail">hitch.quota</span>', count=2)
 
     @patch.object(common_views, "_SESSION_HISTORY_MIN_BYTES", 1)
     @patch("hitch.main.caches._start_models_refresh_thread")

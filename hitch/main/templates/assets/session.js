@@ -1132,19 +1132,22 @@
                 placeBeforeLive(node);
             }
 
-            function activitySummary(reasoningCount, commandCount, webSearchCount, fileChangeCount) {
+            const activityLabels = {
+                reasoning: "reasoning message",
+                commandExecution: "command message",
+                webSearch: "web search",
+                fileChange: "file change",
+                mcpToolCall: "MCP tool call",
+                hitchAsyncTool: "Hitch async tool call",
+            };
+
+            function activitySummary(counts) {
                 const parts = [];
-                if (reasoningCount) {
-                    parts.push(reasoningCount + " reasoning message" + (reasoningCount === 1 ? "" : "s"));
-                }
-                if (commandCount) {
-                    parts.push(commandCount + " command message" + (commandCount === 1 ? "" : "s"));
-                }
-                if (webSearchCount) {
-                    parts.push(webSearchCount + " web search" + (webSearchCount === 1 ? "" : "es"));
-                }
-                if (fileChangeCount) {
-                    parts.push(fileChangeCount + " file change" + (fileChangeCount === 1 ? "" : "s"));
+                for (const [type, label] of Object.entries(activityLabels)) {
+                    const count = counts[type];
+                    if (!count) continue;
+                    const suffix = count === 1 ? "" : (type === "webSearch" ? "es" : "s");
+                    parts.push(count + " " + label + suffix);
                 }
                 if (parts.length < 3) return parts.join(" and ");
                 return parts.slice(0, -1).join(", ") + ", and " + parts[parts.length - 1];
@@ -1157,7 +1160,7 @@
                 return action;
             }
 
-            function createActivityGroup(run, nextNode, nextType) {
+            function createActivityGroup(run) {
                 const group = document.createElement("div");
                 group.className = "intermediate-group";
                 const details = document.createElement("details");
@@ -1179,58 +1182,25 @@
                 group.appendChild(latest);
 
                 run.latestNode.parentNode.insertBefore(group, run.latestNode);
-                body.appendChild(run.latestNode);
-                latest.appendChild(nextNode);
                 run.group = group;
                 run.body = body;
                 run.latest = latest;
                 run.summaryText = summaryText;
-                run.latestNode = nextNode;
-                if (nextType === "reasoning") run.reasoningCount += 1;
-                if (nextType === "commandExecution") run.commandCount += 1;
-                if (nextType === "webSearch") run.webSearchCount += 1;
-                if (nextType === "fileChange") run.fileChangeCount += 1;
-                summaryText.textContent = activitySummary(
-                    run.reasoningCount,
-                    run.commandCount,
-                    run.webSearchCount,
-                    run.fileChangeCount
-                );
             }
 
             function insertActivityBeforeLive(node, itemType) {
                 if (!liveActivityRun) {
                     placeBeforeLive(node);
-                    liveActivityRun = {
-                        group: null,
-                        body: null,
-                        latest: null,
-                        summaryText: null,
-                        latestNode: node,
-                        reasoningCount: itemType === "reasoning" ? 1 : 0,
-                        commandCount: itemType === "commandExecution" ? 1 : 0,
-                        webSearchCount: itemType === "webSearch" ? 1 : 0,
-                        fileChangeCount: itemType === "fileChange" ? 1 : 0,
-                    };
+                    liveActivityRun = {latestNode: node, counts: {[itemType]: 1}};
                     return;
                 }
-                if (!liveActivityRun.group) {
-                    createActivityGroup(liveActivityRun, node, itemType);
-                    return;
-                }
-                liveActivityRun.body.appendChild(liveActivityRun.latestNode);
-                liveActivityRun.latest.appendChild(node);
-                liveActivityRun.latestNode = node;
-                if (itemType === "reasoning") liveActivityRun.reasoningCount += 1;
-                if (itemType === "commandExecution") liveActivityRun.commandCount += 1;
-                if (itemType === "webSearch") liveActivityRun.webSearchCount += 1;
-                if (itemType === "fileChange") liveActivityRun.fileChangeCount += 1;
-                liveActivityRun.summaryText.textContent = activitySummary(
-                    liveActivityRun.reasoningCount,
-                    liveActivityRun.commandCount,
-                    liveActivityRun.webSearchCount,
-                    liveActivityRun.fileChangeCount
-                );
+                const run = liveActivityRun;
+                if (!run.group) createActivityGroup(run);
+                run.body.appendChild(run.latestNode);
+                run.latest.appendChild(node);
+                run.latestNode = node;
+                run.counts[itemType] = (run.counts[itemType] || 0) + 1;
+                run.summaryText.textContent = activitySummary(run.counts);
             }
 
             function renderUserItem(item, timestampSeconds) {
@@ -1419,12 +1389,7 @@
                 row.appendChild(status);
                 wrap.appendChild(header);
                 wrap.appendChild(row);
-                if (
-                    item.type === "commandExecution"
-                    || item.type === "reasoning"
-                    || item.type === "webSearch"
-                    || item.type === "fileChange"
-                ) {
+                if (Object.hasOwn(activityLabels, item.type)) {
                     insertActivityBeforeLive(wrap, item.type);
                 } else {
                     insertBeforeLive(wrap);

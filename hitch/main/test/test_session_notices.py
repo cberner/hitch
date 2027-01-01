@@ -208,6 +208,13 @@ class SessionNoticeTests(TestCase):
                 self.assertEqual(watch.locator(".role").text_content(), "Hitch Async Toolcall")
                 self.assertEqual(watch.locator(".tool-call").text_content(), "hitch.quota")
                 self.assertEqual(watch.locator(".user").count(), 0)
+                emit("item/started", item={"id": "lookup", "type": "mcpToolCall", "server": "github", "tool": "get"})
+                group = page.locator(".intermediate-group").filter(has=watch)
+                self.assertIn("1 MCP tool call and 1 Hitch async tool call", group.locator("summary").inner_text())
+                self.assertFalse(watch.is_visible())
+                self.assertIn("github / get", group.locator(".intermediate-latest").inner_text())
+                group.locator("summary").click()
+                self.assertTrue(watch.is_visible())
                 # A live screenshot should fit the mobile conversation and link to the original.
                 screenshot = page.screenshot()
                 with TemporaryDirectory() as cwd, self.settings(HITCH_HOME_DIR=Path(cwd)):
