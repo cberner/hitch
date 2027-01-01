@@ -758,7 +758,7 @@ class RolloutFileViewTests(TestCase):
 
 
 class IntermediateCollapseTests(TestCase):
-    """Consecutive command/file-change/reasoning/web-search activity collapses."""
+    """Consecutive tool activity collapses while narration stays visible."""
 
     @patch("hitch.main.views.common.Codex")
     def test_thinking_messages_stay_visible_and_split_activity_groups(self, mock_codex: MagicMock) -> None:
@@ -796,16 +796,21 @@ class IntermediateCollapseTests(TestCase):
 
     @patch("hitch.main.views.common.Codex")
     def test_file_changes_collapse_with_commands_reasoning_and_web_search(self, mock_codex: MagicMock) -> None:
+        watch = _user_message("")
+        watch.root.client_id = "hitch-async-pr-123"
         thread = _thread(
             [
                 _turn(
                     [
                         _user_message("Research it"),
                         _tool_call("fileChange"),
+                        _mcp_tool_call("github", "read_issue"),
+                        watch,
                         _command("check local sources"),
                         _web_search("current documentation"),
                         _reasoning("Compare the results"),
                         _tool_call("fileChange"),
+                        _mcp_tool_call("github", "post_comment"),
                         _agent_message("Done."),
                     ]
                 )
@@ -819,9 +824,13 @@ class IntermediateCollapseTests(TestCase):
         self.assertContains(response, '<details class="intermediate">', count=1)
         self.assertContains(
             response,
-            "1 reasoning message, 1 command message, 1 web search, and 2 file changes",
+            "1 reasoning message, 1 command message, 1 web search, 2 file changes, "
+            "2 MCP tool calls, and 1 Hitch async tool call",
         )
+        self.assertContains(response, '<span class="detail">hitch.pr</span>', count=1)
         self.assertContains(response, "current documentation")
+        self.assertContains(response, "github / read_issue", count=1)
+        self.assertContains(response, "github / post_comment", count=1)
 
     @patch("hitch.main.runtime.codex_pool.worker_is_alive", return_value=True)
     @patch("hitch.main.views.common.Codex")
@@ -867,7 +876,8 @@ class IntermediateCollapseTests(TestCase):
                     page.evaluate("item => streamHandlers.message({data: JSON.stringify({"
                                   "method: 'item/started', payload: {threadId: 'thread-1', turnId: 'turn', item}})})",
                                   {"type": item_type, "id": item_id, "changes": [{"path": item_id}],
-                                   "command": item_id, "text": item_id, "phase": "commentary"})
+                                   "command": item_id, "text": item_id, "phase": "commentary",
+                                   "server": "github", "tool": item_id})
 
                 emit("fileChange", "first.py")
                 self.assertEqual(page.locator(".intermediate-group").count(), 0)
@@ -883,10 +893,18 @@ class IntermediateCollapseTests(TestCase):
                 self.assertTrue(group.locator(".intermediate-body").is_visible())
                 self.assertEqual(group.locator(".entry").count(), 3)
                 emit("agentMessage", "Thinking")
-                emit("fileChange", "next.py")
+                emit("mcpToolCall", "read_issue")
                 emit("fileChange", "last.py")
                 self.assertEqual(page.locator(".intermediate-group").count(), 2)
-                self.assertIn("2 file changes", page.locator(".intermediate-group").last.inner_text())
+                latest = page.locator(".intermediate-group").last
+                self.assertIn("1 file change and 1 MCP tool call", latest.inner_text())
+                emit("mcpToolCall", "post_comment")
+                self.assertIn("1 file change and 2 MCP tool calls", latest.inner_text())
+                self.assertIn("github / post_comment", latest.locator(".intermediate-latest").inner_text())
+                self.assertNotIn("github / read_issue", latest.inner_text())
+                latest.locator("summary").click()
+                self.assertIn("github / read_issue", latest.inner_text())
+                self.assertEqual(latest.locator(".entry").count(), 3)
                 self.assertEqual(errors, [])
             finally:
                 browser.close()

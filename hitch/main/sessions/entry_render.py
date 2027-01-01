@@ -1,7 +1,7 @@
 """Shape a Codex thread's turns/items for the session transcript.
 
 User, final-agent, and Thinking messages remain top-level entries. Consecutive
-runs of command, file-change, reasoning, and web-search entries are grouped so
+runs of reasoning, commands, file changes, searches, MCP and watch calls are grouped so
 the transcript can show only the latest activity by default without hiding the
 agent's narration. The same shaping is applied to rollout-parser entries and SDK
 fallback entries.
@@ -9,6 +9,7 @@ fallback entries.
 
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Iterator
 from typing import Any
 
@@ -34,7 +35,14 @@ _NON_MESSAGE_LABELS = {
     "contextCompaction": "Context compaction",
 }
 
-_COLLAPSIBLE_ACTIVITY_TYPES = {"commandExecution", "fileChange", "reasoning", "webSearch"}
+_ACTIVITY_LABELS = {
+    "reasoning": "reasoning message",
+    "commandExecution": "command message",
+    "webSearch": "web search",
+    "fileChange": "file change",
+    "mcpToolCall": "MCP tool call",
+    "hitchAsyncTool": "Hitch async tool call",
+}
 
 
 def collapse_flat_entries(
@@ -44,18 +52,18 @@ def collapse_flat_entries(
     leading_turn_continues: bool = False,
     trailing_turn_continues: bool = False,
 ) -> Iterator[dict[str, Any]]:
-    """Apply the same activity grouping as ``render_entries`` to rollout entries.
+    """Resolve final replies per turn before grouping adjacent tool activity."""
+    return _group_activity(_rollout_entries(flat, session_id, leading_turn_continues, trailing_turn_continues))
 
-    Turn boundaries are detected via the user kind because the rollout file
-    is a chronological log without per-item turn ids exposed at the entry
-    level. This matches the SDK's `handle_user_message` fallback for streams
-    that did not open turns explicitly.
-    """
+
+def _rollout_entries(
+    flat: list[dict[str, Any]], session_id: str, leading_turn_continues: bool, trailing_turn_continues: bool
+) -> Iterator[dict[str, Any]]:
     turn: list[dict[str, Any]] = []
     first_turn = True
     for entry in flat:
         if entry["kind"] == "user" and turn:
-            yield from _emit_collapsed_turn(
+            yield from _render_turn(
                 turn, session_id,
                 allow_fallback_final=not (
                     first_turn and leading_turn_continues
@@ -65,7 +73,7 @@ def collapse_flat_entries(
             turn = []
         turn.append(entry)
     if turn:
-        yield from _emit_collapsed_turn(
+        yield from _render_turn(
             turn, session_id,
             allow_fallback_final=not trailing_turn_continues
             and not (first_turn and leading_turn_continues),
@@ -84,33 +92,21 @@ def _display_input(entry: dict[str, Any]) -> dict[str, Any]:
     return entry
 
 
-def _emit_collapsed_turn(
+def _render_turn(
     turn: list[dict[str, Any]], session_id: str, *, allow_fallback_final: bool = True
 ) -> Iterator[dict[str, Any]]:
     final_idx = _final_agent_idx_in_flat(
         turn, allow_fallback_final=allow_fallback_final
     )
-    activity: list[dict[str, Any]] = []
     for i, entry in enumerate(turn):
         if i == final_idx:
-            display_entry = _finalize_agent_entry(_strip_phase(entry), session_id)
+            yield _finalize_agent_entry(_strip_phase(entry), session_id)
         elif entry["kind"] == "user":
-            # `collapse_flat_entries` splits on every user past the first, so
-            # any user reaching this branch is the leading entry of the turn
-            # and activity is empty.
-            display_entry = _display_input(entry)
+            yield _display_input(entry)
         elif entry["kind"] == "agent":
-            display_entry = _finalize_agent_entry({**_strip_phase(entry), "kind": "thinking"}, session_id)
+            yield _finalize_agent_entry({**_strip_phase(entry), "kind": "thinking"}, session_id)
         else:
-            display_entry = entry
-
-        if _is_collapsible_activity(display_entry):
-            activity.append(display_entry)
-            continue
-        yield from _emit_activity_run(activity)
-        activity = []
-        yield display_entry
-    yield from _emit_activity_run(activity)
+            yield entry
 
 
 def _final_agent_idx_in_flat(
@@ -156,24 +152,16 @@ def _finalize_agent_entry(entry: dict[str, Any], session_id: str, item_id: str =
 
 
 def render_entries(thread: Any) -> Iterator[dict[str, Any]]:
-    """Walk every turn's items in order and group repetitive activity.
+    """Group SDK items after translating watch inputs to tool calls."""
+    return _group_activity(_sdk_entries(thread))
 
-    User messages, final replies, Thinking messages, plans, and tool calls other
-    than commands/reasoning/web searches remain top-level. Consecutive activity
-    runs are grouped only when there is an earlier item to hide.
 
-    The SDK marks final responses with MessagePhase.final_answer when known;
-    for sessions where phase is unset (older data or an in-progress turn)
-    the last agentMessage in the turn is treated as final. Each entry
-    carries the turn's started_at timestamp; per-item timestamps are not
-    exposed by the SDK.
-    """
+def _sdk_entries(thread: Any) -> Iterator[dict[str, Any]]:
     session_id = string_value(value_for(thread, "id"))
     for turn in getattr(thread, "turns", []) or []:
         timestamp = getattr(turn, "started_at", None)
         items = [thread_item.root for thread_item in turn.items]
         final_idx = find_final_agent_idx(items)
-        activity: list[dict[str, Any]] = []
 
         for i, item in enumerate(items):
             if item.type == "agentMessage":
@@ -207,14 +195,7 @@ def render_entries(thread: Any) -> Iterator[dict[str, Any]]:
                     and value_for(item, "questions")):
                 display_entry["async_question_item_id"] = string_value(value_for(item, "id"))
 
-            if _is_collapsible_activity(display_entry):
-                activity.append(display_entry)
-                continue
-            yield from _emit_activity_run(activity)
-            activity = []
             yield display_entry
-
-        yield from _emit_activity_run(activity)
 
 
 def find_final_agent_idx(items: list[Any]) -> int:
@@ -309,38 +290,33 @@ def _make_tool_call_entry(item: Any, timestamp: Any) -> dict[str, Any]:
     }
 
 
-def _is_collapsible_activity(entry: dict[str, Any]) -> bool:
-    return (
-        entry.get("kind") == "tool_call"
-        and entry.get("type") in _COLLAPSIBLE_ACTIVITY_TYPES
-    )
+def _group_activity(entries: Iterator[dict[str, Any]]) -> Iterator[dict[str, Any]]:
+    activity: list[dict[str, Any]] = []
+    for entry in entries:
+        if entry.get("kind") == "tool_call" and entry.get("type") in _ACTIVITY_LABELS:
+            activity.append(entry)
+            continue
+        if activity:
+            yield activity_run(activity)
+            activity = []
+        yield entry
+    if activity:
+        yield activity_run(activity)
 
 
-def _emit_activity_run(
-    items: list[dict[str, Any]],
-) -> Iterator[dict[str, Any]]:
+def activity_run(items: list[dict[str, Any]]) -> dict[str, Any]:
     if len(items) == 1:
-        yield items[0]
-    elif items:
-        yield _make_intermediate_entry(items)
-
-
-def _make_intermediate_entry(items: list[dict[str, Any]]) -> dict[str, Any]:
-    reasoning_count = sum(1 for entry in items if entry["type"] == "reasoning")
-    command_count = sum(
-        1 for entry in items if entry["type"] == "commandExecution"
-    )
-    web_search_count = sum(1 for entry in items if entry["type"] == "webSearch")
-    file_change_count = sum(1 for entry in items if entry["type"] == "fileChange")
+        return items[0]
+    counts = Counter(entry["type"] for entry in items)
     return {
         "kind": "intermediate",
-        "summary": _activity_summary(
-            reasoning_count, command_count, web_search_count, file_change_count
-        ),
-        "reasoning_count": reasoning_count,
-        "command_count": command_count,
-        "web_search_count": web_search_count,
-        "file_change_count": file_change_count,
+        "summary": _activity_summary(counts),
+        "reasoning_count": counts["reasoning"],
+        "command_count": counts["commandExecution"],
+        "web_search_count": counts["webSearch"],
+        "file_change_count": counts["fileChange"],
+        "mcp_tool_call_count": counts["mcpToolCall"],
+        "hitch_async_count": counts["hitchAsyncTool"],
         "item_count": len(items),
         "items": items,
         "earlier_items": items[:-1],
@@ -348,22 +324,12 @@ def _make_intermediate_entry(items: list[dict[str, Any]]) -> dict[str, Any]:
     }
 
 
-def _activity_summary(
-    reasoning_count: int, command_count: int, web_search_count: int, file_change_count: int
-) -> str:
+def _activity_summary(counts: Counter[str]) -> str:
     parts: list[str] = []
-    if reasoning_count:
-        suffix = "" if reasoning_count == 1 else "s"
-        parts.append(f"{reasoning_count} reasoning message{suffix}")
-    if command_count:
-        suffix = "" if command_count == 1 else "s"
-        parts.append(f"{command_count} command message{suffix}")
-    if web_search_count:
-        suffix = "" if web_search_count == 1 else "es"
-        parts.append(f"{web_search_count} web search{suffix}")
-    if file_change_count:
-        suffix = "" if file_change_count == 1 else "s"
-        parts.append(f"{file_change_count} file change{suffix}")
+    for kind, label in _ACTIVITY_LABELS.items():
+        if count := counts[kind]:
+            suffix = "" if count == 1 else ("es" if kind == "webSearch" else "s")
+            parts.append(f"{count} {label}{suffix}")
     if len(parts) < 3:
         return " and ".join(parts)
     return f"{', '.join(parts[:-1])}, and {parts[-1]}"
