@@ -32,7 +32,7 @@ from hitch.main.models import (
     current_host,
 )
 from hitch.main.repos import same_repo_or_worktree
-from hitch.main.runtime import app_server_pool, routing, shared, systemd_isolation
+from hitch.main.runtime import app_server_pool, host_tasks, routing, shared, systemd_isolation
 from hitch.main.runtime.api import operation
 from hitch.main.sessions import session_index
 from hitch.main.sessions.hitch_instructions import DEFAULT_HITCH_EXTRA_INSTRUCTIONS
@@ -110,10 +110,19 @@ def _parse_disk_usage_max_percent(raw: str) -> tuple[float | None, str | None]:
     return rounded_tenths / 10, None
 
 def _associate_existing_sessions_with_project(project: Project, request: HttpRequest) -> None:
-    settings = _stored_settings(request)
+    checkout = project.local_checkout
+    if checkout:
+        host_tasks.run(
+            current_host(), _associate_checkout, project.pk, checkout.repo_path, checkout.git_common_dir,
+            _stored_settings(request).enable_memories,
+        )
+
+
+@host_tasks.task("projects/associate")
+def _associate_checkout(project_id: int, path: str, common_dir: str, enable_memories: bool) -> None:
     try:
         with app_server_pool.borrow_codex(
-            common.Codex, enable_memories=settings.enable_memories
+            common.Codex, enable_memories=enable_memories
         ) as codex:
             threads = common._all_threads(codex)
             archived_threads = []
@@ -124,9 +133,6 @@ def _associate_existing_sessions_with_project(project: Project, request: HttpReq
     except CodexError:
         common.logger.warning("failed to list sessions while creating project")
         return
-    checkout = project.local_checkout
-    if checkout is None:
-        return
     matches: dict[str, tuple[str, bool, str]] = {}
     archived_ids = {getattr(thread, "id", None) for thread in archived_threads}
     for thread in [*threads, *archived_threads]:
@@ -134,7 +140,7 @@ def _associate_existing_sessions_with_project(project: Project, request: HttpReq
         if not isinstance(thread_id, str) or not thread_id or thread_id in matches:
             continue
         cwd = common._thread_cwd(thread)
-        if not cwd or not same_repo_or_worktree(cwd, checkout.repo_path, checkout.git_common_dir):
+        if not cwd or not same_repo_or_worktree(cwd, path, common_dir):
             continue
         matches[thread_id] = (
             cwd, thread_id in archived_ids or session_index._thread_is_archived(thread),
@@ -143,7 +149,7 @@ def _associate_existing_sessions_with_project(project: Project, request: HttpReq
 
     # Keep the shared SQLite writer free during discovery and between batches.
     for batch in batched(matches, 100, strict=False):
-        _associate_batch(project.pk, {key: matches[key] for key in batch})
+        _associate_batch(project_id, {key: matches[key] for key in batch})
 
 
 def _matching_project_exists(
@@ -428,11 +434,25 @@ def update_visible_session_projects(request: HttpRequest) -> HttpResponse:
     _apply_cookie_updates(response, _settings_cookie_updates(values))
     return response
 
+@host_tasks.task("projects/available")
+def _available_repos() -> list[str]:
+    return _creatable_project_repos([str(p) for p in repos_module.discover_repos()])
+
+
+@host_tasks.task("projects/inspect")
+def _inspect_repo(path: str) -> tuple[str, str]:
+    if path not in {str(p) for p in repos_module.discover_repos()}:
+        return "", "repository must be a discovered repository"
+    common_dir = str(common.git_common_dir(path) or "")
+    if _matching_project_exists(path, common_dir):
+        return "", "project already exists for repository"
+    return common_dir, ""
+
+
 @require_http_methods(["GET", "POST"])
 def new_project(request: HttpRequest) -> HttpResponse:
-    discovered_repos = [str(p) for p in repos_module.discover_repos()]
-    repos = _creatable_project_repos(discovered_repos)
     if request.method == "GET":
+        repos = host_tasks.run(current_host(), _available_repos)
         return render(
             request,
             "project_form.html",
@@ -457,11 +477,9 @@ def new_project(request: HttpRequest) -> HttpResponse:
         return HttpResponseBadRequest("project name is too long")
     if not repo_path:
         return HttpResponseBadRequest("repository is required")
-    if repo_path not in set(discovered_repos):
-        return HttpResponseBadRequest("repository must be a discovered repository")
-    repo_common_dir = str(common.git_common_dir(repo_path) or "")
-    if _matching_project_exists(repo_path, repo_common_dir):
-        return HttpResponseBadRequest("project already exists for repository")
+    repo_common_dir, repo_error = host_tasks.run(current_host(), _inspect_repo, repo_path)
+    if repo_error:
+        return HttpResponseBadRequest(repo_error)
 
     try:
         if link:
@@ -495,11 +513,11 @@ def sync_project(request: HttpRequest) -> JsonResponse:
     project, error = common._posted_project(request.POST.get("project"))
     if not project:
         return JsonResponse({"error": error or "Choose a project."}, status=400)
-    if project.local_checkout and Path(project.repo_path) in repos_module.discover_repos():
+    host = current_host()
+    if project.repo_path and host_tasks.run(host, _has_checkout, project.repo_path):
         return JsonResponse({"repo": project.repo_path})
-
     try:
-        destination = str(repos_module.sync_destination(project.name))
+        destination = host_tasks.run(host, _sync_destination, project.name)
         if project.local_checkout and project.repo_path != destination:
             return JsonResponse({"error": "This project is linked to a different path on this host."}, status=409)
         if any(p.pk != project.pk and p.repo_path == destination for p in shared.projects()):
@@ -507,14 +525,30 @@ def sync_project(request: HttpRequest) -> JsonResponse:
         origin = routing.project_clone_origin(project.pk)
         if not origin:
             return JsonResponse({"error": "No online checkout with a usable SSH or HTTPS origin."}, status=400)
-        checkout = repos_module.clone_project(origin, project.name)
+        checkout, common_dir = host_tasks.run(host, _clone, origin, project.name)
         if not project.local_checkout:
-            _link_checkout(project.pk, str(checkout), str((checkout / ".git").resolve()))
+            _link_checkout(project.pk, checkout, common_dir)
     except repos_module.ProjectSyncError as exc:
         return JsonResponse({"error": str(exc)}, status=400)
     except IntegrityError:
         return JsonResponse({"error": "Project or checkout already linked. Reload to check the link."}, status=409)
-    return JsonResponse({"repo": str(checkout)})
+    return JsonResponse({"repo": checkout})
+
+
+@host_tasks.task("projects/exists")
+def _has_checkout(path: str) -> bool:
+    return Path(path) in repos_module.discover_repos()
+
+
+@host_tasks.task("projects/destination")
+def _sync_destination(name: str) -> str:
+    return str(repos_module.sync_destination(name))
+
+
+@host_tasks.task("projects/clone")
+def _clone(origin: str, name: str) -> tuple[str, str]:
+    checkout = repos_module.clone_project(origin, name)
+    return str(checkout), str((checkout / ".git").resolve())
 
 
 @require_http_methods(["POST"])

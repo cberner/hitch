@@ -9,7 +9,7 @@ from django.http import HttpRequest
 def server_git_hash() -> str:
     try:
         result = subprocess.run(
-            ["git", "-C", str(settings.BASE_DIR), "rev-parse", "--short=6", "HEAD"],
+            ["git", "-C", str(settings.BASE_DIR), "rev-parse", "HEAD"],
             capture_output=True,
             check=True,
             text=True,
@@ -30,8 +30,9 @@ def host_context(request: HttpRequest) -> dict[str, object]:
     offline = request.META.get("hitch.offline")
     if offline is None:
         offline = [host for host in settings.HITCH_HOSTS if not online(host)]
-    return {"host_ids": sorted(settings.HITCH_HOSTS), "current_host": settings.HITCH_HOST_ID, "offline_hosts": offline}
+    host = request.META.get("hitch.target", settings.HITCH_HOST_ID)
+    return {"host_ids": sorted(settings.HITCH_HOSTS), "current_host": host, "offline_hosts": offline}
 
 
 def server_revision(_request: HttpRequest) -> dict[str, str]:
-    return {"server_git_hash": server_git_hash()}
+    return {"server_git_hash": server_git_hash()[:7]}

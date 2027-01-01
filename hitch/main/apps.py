@@ -26,8 +26,11 @@ class MainConfig(AppConfig):
         if not settings.TESTING:
             pre_migrate.connect(_pin_migration_host, sender=self)
             if server_lifecycle.is_single_serving_process(include_wsgi_server_commands=True):
+                from hitch.main.context_processors import server_git_hash
                 from hitch.main.runtime import mcp_server
 
+                # Pin the running revision before an in-place upgrade can change HEAD.
+                server_git_hash()
                 checkouts.ensure_worktree_host()
                 mcp_server.start()
 

@@ -5,11 +5,20 @@ It also runs the local execution daemon. Each additional machine runs
 `just daemon` and makes outbound requests to the server. Keep Codex homes,
 worker logs, Git clones and worktrees on the machine that runs them.
 
+The central server renders New session, project setup, Profile, Usage,
+Swarm and the session list. It reads account settings and browser preferences,
+validates form choices and sends the selected host a launch request with
+resolved settings, instructions and attachments. The host supplies its
+repository and model catalog, runs Git and Codex, and tracks its sessions.
+Only an individual session page and its associated actions, files and
+streams use the owning host's web views. This keeps transcript rendering
+and live updates next to the rollout files.
+
 ## Prepare the installation
 
 Use this configuration for **mutually trusted machines under one operator**.
-Each daemon handles browser requests, receives preference and CSRF cookies
-and can read and change shared Hitch data. Treat a daemon token like server credentials.
+Each daemon handles session requests, receives resolved user preferences,
+CSRF and message cookies and can read and change shared Hitch data. Treat a daemon token like server credentials.
 Use a private network or access proxy for the browser UI. Allow authenticated
 daemon POSTs at `/_hitch/v1/` through the proxy, preserve the public Host,
 allow image uploads plus framing overhead and disable buffering for event
@@ -29,6 +38,12 @@ Stop all daemons, the server and detached workers and back up SQLite before
 upgrading. Update the proxy and all installations together. The v1 API
 replaces the old SQL endpoint and does not support mixed versions. Start
 the central server before restarting remote daemons.
+
+New session warns when the target daemon reports a different Git revision
+or either revision is unknown. Compatible daemons can still start sessions.
+A daemon predating the host operations protocol must be updated and
+restarted first. A pull alone does not update a running daemon. Ensure the
+proxy passes `X-Hitch-Tasks` and `X-Hitch-Revision` on the poll endpoint.
 
 Existing sessions and repository paths take the server's ID at migration time. Keep the
 default `local` if already migrated. Host IDs are stable, case sensitive and
@@ -113,10 +128,12 @@ pane show the same notes, along with any automatic PR readiness indicator.
 
 ## Failure behavior and limits
 
-Each daemon keeps an outbound HTTP long poll open for browser work. The
+Each daemon keeps an outbound HTTP long poll open for host operations and session requests. The
 server returns queued work immediately or waits up to five seconds for it.
 Set the proxy read timeout above five seconds. Daemons renew idle polls
-immediately and post response headers, cookies and stream chunks separately.
+immediately. A host operation carries a task name and named JSON arguments
+and returns JSON. Session starts can append binary images. For session
+requests the daemon posts response headers, cookies and stream chunks.
 On the standard 64-thread server, up to 32 polls can wait within a shared
 limit of 48 waiting polls and active streams. At capacity, daemons fall back
 to short polling with at least 250 ms between idle poll starts. Remote images
@@ -124,7 +141,7 @@ share this budget and return HTTP 503 when full. Retry after a slot opens.
 
 After ten seconds without a poll the server excludes that
 daemon. An unavailable owner returns HTTP 503. The server never replays a
-claimed browser request. If a connection fails during submission, check the
+claimed operation or session request. If a connection fails during submission, check the
 session list before resubmitting. Swarm conversations and queued DMs remain
 in SQLite. Delivery resumes on the recipient host when it reconnects.
 
@@ -137,7 +154,7 @@ worker is active on the calling host or `{"result":0}` if no row matched.
 The server checks the bearer token against `X-Hitch-Host`, validates the
 arguments and applies host ownership rules. Browser login sessions stay
 on the central server. The owner receives the authenticated user ID and
-username with the forwarded request.
+username with the forwarded session request.
 
 The server owns queries and transaction boundaries. A client cannot submit
 SQL or hold a transaction open across requests. A lost response can still

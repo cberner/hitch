@@ -343,13 +343,27 @@
                                 data-auto-pr-default="{% if current_auto_pr %}true{% else %}false{% endif %}"
                             >&lt;bare repo&gt;</option>
                         </select>
-                        {% if host_ids %}
+                        {% if host_ids and not host_unavailable %}
                         <button class="button" type="button" data-sync-project="{% url 'sync_project' %}?host={{ current_host }}"{% if not needs_sync %} hidden{% endif %}>Sync</button>
                         {% endif %}
                     </div>
                     <p class="empty-repos" role="alert" data-sync-error hidden></p>
                 </div>
                 {% if not btw %}{% include "_host_picker.html" %}{% endif %}
+                {% if version_warning %}
+                <div role="alert" class="empty-repos" data-version-warning>
+                    {% if host_revision and server_git_hash %}
+                    {{ current_host }} runs Hitch {{ host_revision|slice:":7" }}. The server runs {{ server_git_hash }}.
+                    {% else %}
+                    Could not verify the Hitch version on {{ current_host }} against the server.
+                    {% endif %}
+                    {% if host_unavailable %}
+                    Update and restart the execution daemon before starting a session.
+                    {% else %}
+                    Some features may work differently until both hosts run the same version.
+                    {% endif %}
+                </div>
+                {% endif %}
                 <div class="new-session-model-fields">
                     {% include "_model_effort_fields.html" %}
                 </div>

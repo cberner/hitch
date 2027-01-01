@@ -75,6 +75,9 @@ def main():
     central["HITCH_BIND"] = ORIGIN.removeprefix("http://")
     central["HITCH_DAEMONS"] = json.dumps({"b": token})
     remote.update(HITCH_SERVER_URL=ORIGIN, HITCH_DAEMON_TOKEN=token, PYTHONPATH="/tmp/remote")
+    # A stale remote page must never reach the browser, even on a host change.
+    for template in ("new_session.html", "profile.html", "project_form.html", "_usage_sections.html"):
+        Path("/tmp/remote/hitch/main/templates", template).write_text("STALE REMOTE TEMPLATE")
     os.environ.update(central)
     django.setup()
     call_command("migrate", interactive=False, verbosity=0)
@@ -252,7 +255,12 @@ assert "commit on {target}" in tree["commits"] and "dirty on {target}" in tree["
         })
         with urllib.request.urlopen(signed, timeout=20) as page:
             assert b"host_viewer" in page.read()
+        assert b"Create project" in get("/projects/new/?host=b")
+        assert b"data-usage-root" in get("/profile/?host=b")
+        assert "data-usage-root" in json.loads(get("/usage/refresh/?host=b"))["html"]
         form = get("/sessions/new/?host=b")
+        assert b"/tmp/b/repo" in form and b"/tmp/a/repo" not in form
+        assert b'data-sync-project="/projects/sync/?host=b"' in form
         assert b'value="b" selected>b<' in form
         csrf = re.search(b'name="csrfmiddlewaretoken" value="([^"]+)"', form).group(1).decode()
         for source, target in (("a", "b"), ("b", "a")):
@@ -280,10 +288,13 @@ assert "commit on {target}" in tree["commits"] and "dirty on {target}" in tree["
             synced_form = get(f"/sessions/new/?host={target}&project={sync_project.pk}")
             assert b"data-new-session-submit disabled" not in synced_form
         print("Project sync cloned and linked under ~/.hitch/projects in both directions", flush=True)
+        project.extra_system_prompt = "Instructions from the central server"
+        project.save(update_fields=["extra_system_prompt"])
         payload = encode_multipart(
             BOUNDARY,
             {
                 "prompt": "new remote session",
+                "web_search_mode": "disabled",
                 "project": str(project.pk),
                 "csrfmiddlewaretoken": csrf,
             },
@@ -292,6 +303,9 @@ assert "commit on {target}" in tree["commits"] and "dirty on {target}" in tree["
         with client.open(request, timeout=20) as page:
             new_thread = page.url.strip("/").split("/")[-1]
             assert SessionMetadata.all_hosts.get(thread_id=new_thread).host_id == "b"
+            started = CodexInstance.all_hosts.get(thread_id=new_thread)
+            assert started.developer_instructions == project.extra_system_prompt
+            assert started.web_search_mode == "disabled"
             page.read()
         assert not Path("/tmp/remote/db.sqlite3").exists()
         print("Remote SSE, CSRF, multipart POST, Codex thread creation and redirect passed", flush=True)

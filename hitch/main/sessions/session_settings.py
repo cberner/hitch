@@ -338,6 +338,8 @@ def _authenticated_user(request: HttpRequest) -> Any | None:
 
 
 def _stored_settings(request: HttpRequest) -> SettingsValues:
+    if django_settings.HITCH_SERVER_URL and "hitch.settings" in request.META:
+        return SettingsValues(**request.META["hitch.settings"])
     user = _authenticated_user(request)
     if user is not None:
         return _settings_values_for_user(_settings_for_user(user.pk))
@@ -415,6 +417,8 @@ def _rendered_settings_with_guest_effort_default(
 
 def _guest_model_preferences_are_missing(request: HttpRequest) -> bool:
     """Treat missing and invalid signatures identically across the lifecycle."""
+    if "hitch.guest_model_unset" in request.META:
+        return bool(request.META["hitch.guest_model_unset"])
     return (
         _authenticated_user(request) is None
         and _read_signed_cookie_if_present(request, _MODEL_COOKIE) is None

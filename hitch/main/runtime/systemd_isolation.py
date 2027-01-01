@@ -255,6 +255,7 @@ def default_worker_memory_max() -> str:
     return str(settings.CODEX_WORKER_MEMORY_MAX or "").strip()
 
 
+@operation("settings/effective-memory")
 def worker_memory_max() -> str:
     return saved_worker_memory_max() or default_worker_memory_max()
 

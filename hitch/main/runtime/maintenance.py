@@ -63,9 +63,8 @@ def _maintenance_scheduler_loop() -> None:
         next_disk_cleanup_at = _run_due_disk_usage_cleanup(
             next_due_at=next_disk_cleanup_at
         )
-        next_row_retention_at = _run_due_row_retention(
-            next_due_at=next_row_retention_at
-        )
+        if not settings.HITCH_SERVER_URL:
+            next_row_retention_at = _run_due_row_retention(next_due_at=next_row_retention_at)
         stop.wait(_MAINTENANCE_INTERVAL_SECONDS)
 
 

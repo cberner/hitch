@@ -33,6 +33,10 @@ def post(operation: str, body: bytes = b"") -> bytes:
     binary = operation in {"poll", "reply"}
     content_type = "application/octet-stream" if binary else "application/json"
     headers = {"X-Hitch-Host": settings.HITCH_HOST_ID, "Content-Type": content_type}
+    if operation == "poll":
+        from hitch.main.context_processors import server_git_hash
+
+        headers.update({"X-Hitch-Tasks": "1", "X-Hitch-Revision": server_git_hash()})
     if not url and operation == "session":
         token = local_session_token()
         if not token:

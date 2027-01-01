@@ -23,8 +23,15 @@ only the authenticated central HTTP API. Remote daemons need no inbound port.
   derive the calling host from the authenticated connection. Only the
   central server executes database queries and owns transactions. Never
   accept caller-supplied SQL or replay a write on a lost response. Keep
-  browser login sessions on the server and forward identity to the owner.
-  Poll and reply may carry binary data for browser traffic.
+  browser login sessions and preference cookies on the server. Forward
+  identity and server-resolved settings to the session owner. Poll and reply
+  may carry binary attachments and session traffic.
+- `HOST-ui` The server renders every page except individual sessions. It
+  handles forms, authentication, settings and redirects. Only session routes
+  with a thread ID may reach a daemon as browser requests. For other pages
+  use named operations with validated arguments over the v1 long poll.
+  Daemons advertise their operation protocol and running Git revision.
+  [New session](new-session.md) warns on version differences.
 - `HOST-project` A project may have one default checkout on each host. Link
   each checkout explicitly. Project settings, visibility, prompt history and
   Swarm follow the project ID. Matching filesystem paths alone confer no
@@ -38,8 +45,9 @@ only the authenticated central HTTP API. Remote daemons need no inbound port.
   seconds without a poll. Pin submission to the displayed host even when
   load changes. Switching hosts keeps the selected project. Require
   [Sync](new-session.md) before starting with an unlinked project.
-  The chosen daemon discovers repositories,
-  validates options, pulls, creates worktrees and starts workers locally.
+  The server validates options against the target's repositories and models
+  and supplies the launch settings and instructions. The chosen daemon
+  pulls, creates worktrees and starts workers locally.
   Side questions and debug links open on the originating host.
 - `HOST-sync` On explicit Sync, the target daemon clones the project's Git
   origin using its own access and links the new checkout to the same project.
@@ -51,7 +59,7 @@ only the authenticated central HTTP API. Remote daemons need no inbound port.
   transcript and image reads, session actions, streaming, steering,
   approval and model changes, PR follow-ups, worker recovery and cleanup.
   Browser approval and structured input responses update shared rows.
-  Daemons claim browser requests once by HTTP long polling. If no work is
+  Daemons claim operations and session requests once by HTTP long polling. If no work is
   queued, wait up to five seconds and wake the owning daemon as soon as
   work arrives. Reconnecting replaces an older poll for the same host.
   Bound waiting polls to preserve server capacity for streams, replies

@@ -301,6 +301,7 @@ def _candidate_sort_key(
 _EARLIEST = datetime.min.replace(tzinfo=UTC)
 
 
+@operation("settings/effective-disk")
 def _max_allowed_percent() -> float:
     saved = _saved_max_allowed_percent()
     if saved is not None:

@@ -4,6 +4,7 @@ from pathlib import Path
 from typing import Any, NamedTuple
 
 from django.conf import settings as django_settings
+from django.core.files.uploadedfile import SimpleUploadedFile, UploadedFile
 from django.http import (
     Http404,
     HttpRequest,
@@ -13,14 +14,17 @@ from django.http import (
 from django.shortcuts import redirect, render
 from django.urls import reverse
 from django.views.decorators.http import require_http_methods
+from pydantic import BaseModel, ConfigDict
 
 from hitch.main import caches
 from hitch.main import repos as repos_module
+from hitch.main.context_processors import server_git_hash
 from hitch.main.models import (
     Project,
     RecentPrompt,
+    current_host,
 )
-from hitch.main.runtime import codex_pool, reconciliation, shared
+from hitch.main.runtime import codex_pool, host_tasks, reconciliation, routing, shared
 from hitch.main.runtime.api import operation
 from hitch.main.runtime.input_images import (
     _limit_input_image_uploads,
@@ -36,7 +40,10 @@ from hitch.main.sessions.session_settings import (
     _authenticated_user,
     _cached_models_and_settings,
     _effective_auto_pr_enabled,
-    _effective_sandbox_policy_for_cwd,
+    _effective_sandbox_policy,
+    _effort_option_value,
+    _is_managed_session_cwd,
+    _model_default_effort,
     _new_session_form_context,
     _reasoning_effort_values,
     _rendered_settings_with_guest_effort_default,
@@ -48,10 +55,10 @@ from hitch.main.sessions.session_settings import (
 )
 from hitch.main.sessions.settings_cookies import (
     _LAST_SELECTED_REPO_COOKIE,
+    _MANAGED_WORKTREE_DEFAULT_SANDBOX_POLICY,
     _MODEL_MAX_LEN,
     _REASONING_EFFORT_MAX_LEN,
     _VALID_WEB_SEARCH_MODES,
-    ResolvedSettings,
     SettingsValues,
     _apply_cookie_updates,
     _settings_cookie_updates,
@@ -71,49 +78,76 @@ class _NewSessionTarget(NamedTuple):
     requires_discovered_repo: bool
 
 
-def _new_session_post_models_and_settings(
-    request: HttpRequest,
-) -> tuple[list[Any], ResolvedSettings]:
-    stored_settings = _stored_settings(request)
-    enable_memories = stored_settings.enable_memories
+@host_tasks.task("sessions/options")
+def _session_options(enable_memories: bool) -> tuple[list[str], list[dict[str, Any]]]:
+    reconciliation.reconcile_dead_if_due()
+    return [str(p) for p in repos_module.discover_repos()], _model_catalog(enable_memories, fresh=False)
+
+
+def _model_catalog(enable_memories: bool, fresh: bool) -> list[dict[str, Any]]:
+    models = _start_models(enable_memories) if fresh else caches._cached_models_for_session_detail(
+        enable_memories=enable_memories
+    )
+    return [
+        {
+            "id": m.id, "display_name": m.display_name, "is_default": m.is_default,
+            "default_reasoning_effort": _model_default_effort(m),
+            "supported_reasoning_efforts": [
+                _effort_option_value(option) for option in m.supported_reasoning_efforts or []
+            ],
+        }
+        for m in models
+    ]
+
+
+def _start_models(enable_memories: bool) -> list[Any]:
     if caches._models_cache_has_value(enable_memories=enable_memories) and not caches._models_refresh_needed(
         enable_memories=enable_memories
     ):
         models_data = caches._cached_models_data(enable_memories=enable_memories)
         if models_data:
-            return models_data, _resolved_settings(request, models_data)
+            return models_data
 
-    models_data = caches._fetch_models_data(enable_memories=enable_memories, codex_cls=common.Codex)
-    return models_data, _resolved_settings(request, models_data)
+    return caches._fetch_models_data(enable_memories=enable_memories, codex_cls=common.Codex)
 
 
-def _posted_new_session_target(
-    request: HttpRequest, projects: list[Project]
-) -> tuple[_NewSessionTarget | None, str | None]:
+class _Preflight(BaseModel):
+    available: bool
+    managed: bool = False
+    inferred_project_id: int | None = None
+    models: list[dict[str, Any]] = []
+
+
+@host_tasks.task("sessions/preflight")
+def _preflight(cwd: str, discover: bool, infer_project: bool, enable_memories: bool) -> _Preflight:
+    # Only raw paths require a discovery scan. Project paths come from the server.
+    if discover:
+        if cwd not in {str(p) for p in repos_module.discover_repos()}:
+            return _Preflight(available=False)
+    elif django_settings.HITCH_HOSTS and not (Path(cwd) / ".git").exists():
+        return _Preflight(available=False)
+    project = common._project_for_cwd(cwd, shared.projects()) if infer_project else None
+    return _Preflight(
+        available=True, managed=_is_managed_session_cwd(cwd),
+        inferred_project_id=project.pk if project else None,
+        models=_model_catalog(enable_memories, fresh=True),
+    )
+
+
+def _posted_new_session_target(request: HttpRequest) -> tuple[_NewSessionTarget | None, str | None]:
     raw_project = request.POST.get("project")
-    if raw_project is None:
+    if raw_project is None or raw_project.strip() == _BARE_REPO_PROJECT_VALUE:
         cwd = request.POST.get("cwd", "").strip()
-        return (
-            _NewSessionTarget(
-                cwd,
-                common._project_for_cwd(cwd, projects),
-                False,
-                True,
-            ),
-            None,
-        )
+        return _NewSessionTarget(cwd, None, raw_project is not None, True), None
 
     value = raw_project.strip()
-    if value == _BARE_REPO_PROJECT_VALUE:
-        cwd = request.POST.get("cwd", "").strip()
-        return _NewSessionTarget(cwd, None, True, True), None
     if not value:
         return None, "project is required"
 
     project, error = common._posted_project(value)
     if error is not None or project is None:
         return None, error or "invalid project"
-    if not project.repo_path or (django_settings.HITCH_HOSTS and not (Path(project.repo_path) / ".git").exists()):
+    if not project.repo_path:
         return None, "project has no checkout on this host"
     return _NewSessionTarget(project.repo_path, project, False, False), None
 
@@ -221,10 +255,23 @@ def _prefill_bare_repo_cwd_for_new_session_page(request: HttpRequest, *, repo_se
 
 
 def _render_new_session_page(request: HttpRequest) -> HttpResponse:
-    reconciliation.reconcile_dead_if_due()
-    repos = [str(p) for p in repos_module.discover_repos()]
+    host = current_host()
+    remote = host != django_settings.HITCH_HOST_ID
+    unavailable = remote and not routing.supports_tasks(host)
+    revision = request.META.get("hitch.revision")
+    if unavailable:
+        repos: list[str] = []
+        models_data: list[Any] = []
+        resolved_settings = _resolved_settings(request, models_data)
+    elif remote:
+        repos, raw = host_tasks.run(host, _session_options, _stored_settings(request).enable_memories)
+        models_data = caches._models_data_from_raw_response({"data": raw})
+        resolved_settings = _resolved_settings(request, models_data)
+    else:
+        reconciliation.reconcile_dead_if_due()
+        repos = [str(p) for p in repos_module.discover_repos()]
+        models_data, resolved_settings = _cached_models_and_settings(request)
     repo_set = set(repos)
-    models_data, resolved_settings = _cached_models_and_settings(request)
     current_settings = resolved_settings.values
     rendered_settings = _rendered_settings_with_guest_effort_default(
         request,
@@ -239,7 +286,8 @@ def _render_new_session_page(request: HttpRequest) -> HttpResponse:
     if prefill_project is not None:
         current_project = prefill_project
     else:
-        prefill_bare_repo_cwd = _prefill_bare_repo_cwd_for_new_session_page(request, repo_set=repo_set)
+        if not unavailable:
+            prefill_bare_repo_cwd = _prefill_bare_repo_cwd_for_new_session_page(request, repo_set=repo_set)
         if prefill_bare_repo_cwd or bare_repo_requested:
             current_project = None
     settings_context = common._settings_context(rendered_settings, models_data)
@@ -269,6 +317,9 @@ def _render_new_session_page(request: HttpRequest) -> HttpResponse:
             "login_url": reverse("login"),
             "register_url": reverse("register"),
             "recent_prompts": _recent_prompts(),
+            "host_unavailable": unavailable,
+            "host_revision": revision,
+            "version_warning": remote and (not revision or revision != server_git_hash()),
             **settings_context,
             **new_session_context,
         },
@@ -316,8 +367,7 @@ def _post_new_session(request: HttpRequest) -> HttpResponse:
         return HttpResponseBadRequest("Plan mode has been removed. Reload the page before sending.")
     prompt = request.POST.get("prompt", "").strip()
     has_input_images = common._has_input_image_uploads(request)
-    projects = shared.projects()
-    target, target_error = _posted_new_session_target(request, projects)
+    target, target_error = _posted_new_session_target(request)
     if target_error is not None or target is None:
         return HttpResponseBadRequest(target_error or "invalid project")
     cwd = target.cwd
@@ -325,20 +375,17 @@ def _post_new_session(request: HttpRequest) -> HttpResponse:
         return HttpResponseBadRequest("prompt is required")
     if not cwd:
         return HttpResponseBadRequest("cwd is required")
-    # Raw cwd posts still need discovery validation. Project-id posts use the
-    # server-side Project.repo_path, so they do not need a home-directory scan
-    # on the hot Start path.
-    if target.requires_discovered_repo:
-        allowed = {str(p) for p in repos_module.discover_repos()}
-        if cwd not in allowed:
+    preflight = host_tasks.run(
+        current_host(), _preflight, cwd, discover=target.requires_discovered_repo,
+        infer_project=request.POST.get("project") is None, enable_memories=_stored_settings(request).enable_memories,
+    )
+    if not preflight.available:
+        if target.requires_discovered_repo:
             return HttpResponseBadRequest("cwd must be a discovered repository")
-
-    # Re-reconcile the cookies against Codex's current model list before
-    # spawning. A long-lived tab might still be carrying a model the index
-    # render would have snapped away from; without this, a stale value
-    # would ride straight into ``thread_start(model=...)`` and 500 the
-    # new-session click.
-    models_data, resolved_settings = _new_session_post_models_and_settings(request)
+        return HttpResponseBadRequest("project has no checkout on this host")
+    # A long-lived form may carry a model no longer available on this host.
+    models_data = caches._models_data_from_raw_response({"data": preflight.models})
+    resolved_settings = _resolved_settings(request, models_data)
     default_settings = resolved_settings.values
     if request.POST.get("rendered_model") is not None and request.POST.get("rendered_reasoning_effort") is not None:
         default_settings = _rendered_settings_with_guest_effort_default(
@@ -361,6 +408,8 @@ def _post_new_session(request: HttpRequest) -> HttpResponse:
         return HttpResponseBadRequest(use_worktrees_error)
     cookie_updates = resolved_settings.cookie_updates
     source_project = target.project
+    if target.requires_discovered_repo and not target.project_cleared and preflight.inferred_project_id:
+        source_project = shared.project(preflight.inferred_project_id)
     default_auto_pr_enabled = _effective_auto_pr_enabled(
         None if target.project_cleared else source_project,
         global_enabled=settings.auto_pr_enabled,
@@ -378,78 +427,121 @@ def _post_new_session(request: HttpRequest) -> HttpResponse:
     )
     if web_search_error is not None:
         return HttpResponseBadRequest(web_search_error)
-    if source_project is not None and source_project.auto_pull_enabled:
-        try:
-            repos_module.pull_default_branch_from_origin(source_project.repo_path)
-        except repos_module.AutoPullError as exc:
-            return HttpResponseBadRequest(f"could not update project before session: {exc}")
+    sandbox = _effective_sandbox_policy(settings)
+    if not sandbox and (use_worktrees or preflight.managed):
+        sandbox = _MANAGED_WORKTREE_DEFAULT_SANDBOX_POLICY
+    launch = _Launch(
+        cwd=cwd, prompt=prompt, project_id=source_project.pk if source_project else None,
+        project_cleared=target.project_cleared, auto_pull=bool(source_project and source_project.auto_pull_enabled),
+        use_worktrees=use_worktrees, auto_pr=auto_pr_enabled,
+        developer_instructions=common._developer_instructions_for_project(settings, source_project),
+        hitch_extra_instructions=hitch_instructions_for_turn(
+            settings.hitch_extra_instructions, auto_pr_enabled=auto_pr_enabled,
+        ),
+        model=settings.model, reasoning_effort=settings.reasoning_effort, sandbox_policy=sandbox,
+        approval_mode=settings.approval_mode, web_search_mode=web_search_mode,
+        enable_memories=settings.enable_memories,
+    )
+    uploads = common._posted_input_image_uploads(request)
+    if current_host() == django_settings.HITCH_HOST_ID:
+        thread_id, error = _launch(launch, uploads)
+    else:
+        for upload in uploads:
+            _, image_error = common._uploaded_input_image_extension(upload)
+            if image_error:
+                return HttpResponseBadRequest(image_error)
+        thread_id, error = host_tasks.run(current_host(), _remote_launch, launch, [file.read() for file in uploads])
+    if error:
+        return HttpResponseBadRequest(error)
+    return _remember_repo_and_redirect(request, cookie_updates, cwd=cwd, thread_id=thread_id)
 
-    session_cwd = cwd
-    managed_worktree: ManagedWorktree | None = None
-    if use_worktrees:
+
+class _Launch(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    cwd: str
+    prompt: str
+    project_id: int | None
+    project_cleared: bool
+    auto_pull: bool
+    use_worktrees: bool
+    auto_pr: bool
+    developer_instructions: str
+    hitch_extra_instructions: str
+    model: str
+    reasoning_effort: str
+    sandbox_policy: str
+    approval_mode: str
+    web_search_mode: str
+    enable_memories: bool
+
+
+@host_tasks.task("sessions/start")
+def _remote_launch(launch: _Launch, images: list[bytes]) -> tuple[str, str]:
+    return _launch(launch, [SimpleUploadedFile("image", data) for data in images])
+
+
+def _launch(launch: _Launch, uploads: list[UploadedFile]) -> tuple[str, str]:
+    project = shared.project(launch.project_id) if launch.project_id else None
+    if launch.project_id and (not project or not project.repo_path):
+        return "", "project has no checkout on this host"
+    if project and launch.auto_pull:
         try:
-            managed_worktree = common.create_worktree_for_session(cwd)
+            repos_module.pull_default_branch_from_origin(project.repo_path)
+        except repos_module.AutoPullError as exc:
+            return "", f"could not update project before session: {exc}"
+
+    session_cwd = launch.cwd
+    managed_worktree: ManagedWorktree | None = None
+    if launch.use_worktrees:
+        try:
+            managed_worktree = common.create_worktree_for_session(launch.cwd)
         except WorktreeCreationError as exc:
-            return HttpResponseBadRequest(str(exc))
+            return "", str(exc)
         session_cwd = str(managed_worktree.path)
-    sandbox_policy = _effective_sandbox_policy_for_cwd(
-        settings,
-        session_cwd,
-        managed_worktree=managed_worktree is not None,
-    )
-    session_project = (
-        None if target.project_cleared else common._project_for_cwd(session_cwd, projects) or source_project
-    )
-    developer_instructions = common._developer_instructions_for_project(settings, session_project)
-    input_image_paths, input_image_error = common._save_posted_input_images(request)
+    input_image_paths, input_image_error = common._save_input_images(uploads)
     if input_image_error is not None:
         _cleanup_worktree_quietly(managed_worktree)
-        return HttpResponseBadRequest(input_image_error)
+        return "", input_image_error
 
     # Detach a worker subprocess so the initial turn keeps running past a
     # Django restart. The thread itself is created synchronously to give the
     # caller a stable id to redirect to.
     spawn_kwargs: dict[str, Any] = {
         "cwd": session_cwd,
-        "prompt": prompt,
-        "developer_instructions": developer_instructions or None,
-        "hitch_extra_instructions": hitch_instructions_for_turn(
-            settings.hitch_extra_instructions,
-            auto_pr_enabled=auto_pr_enabled,
-        ),
-        "model": settings.model or None,
-        "reasoning_effort": settings.reasoning_effort or None,
-        "sandbox_policy": sandbox_policy or None,
-        "approval_mode": settings.approval_mode,
+        "prompt": launch.prompt,
+        "developer_instructions": launch.developer_instructions or None,
+        "hitch_extra_instructions": launch.hitch_extra_instructions,
+        "model": launch.model or None,
+        "reasoning_effort": launch.reasoning_effort or None,
+        "sandbox_policy": launch.sandbox_policy or None,
+        "approval_mode": launch.approval_mode,
     }
     if input_image_paths:
         spawn_kwargs["input_image_paths"] = input_image_paths
-    if web_search_mode:
-        spawn_kwargs["web_search_mode"] = web_search_mode
-    if settings.enable_memories:
+    if launch.web_search_mode:
+        spawn_kwargs["web_search_mode"] = launch.web_search_mode
+    if launch.enable_memories:
         spawn_kwargs["enable_memories"] = True
-    if auto_pr_enabled and spawn_kwargs["hitch_extra_instructions"]:
+    if launch.auto_pr and spawn_kwargs["hitch_extra_instructions"]:
         spawn_kwargs["agent_kind"] = agent_tasks.PR_PUBLISH_AGENT_KIND
         spawn_kwargs["user_message_index"] = 0
-    input_images_owned = False
     try:
         instance = codex_pool.spawn_new_session(**spawn_kwargs)
-        input_images_owned = True
     except Exception:
-        if not input_images_owned:
-            common._cleanup_saved_input_images(input_image_paths)
+        common._cleanup_saved_input_images(input_image_paths)
         _cleanup_worktree_quietly(managed_worktree)
         raise
     session_index.upsert_local_session(
         thread_id=instance.thread_id,
         cwd=session_cwd,
-        project=session_project,
-        project_cleared=target.project_cleared,
-        preview=prompt,
-        auto_pr_enabled=auto_pr_enabled,
+        project=project,
+        project_cleared=launch.project_cleared,
+        preview=launch.prompt,
+        auto_pr_enabled=launch.auto_pr,
         codex_path=codex_pool.thread_path_for_instance(instance),
     )
-    return _remember_repo_and_redirect(request, cookie_updates, cwd=cwd, thread_id=instance.thread_id)
+    return instance.thread_id, ""
 
 
 @_limit_input_image_uploads
