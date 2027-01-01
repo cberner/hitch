@@ -36,10 +36,17 @@ only the authenticated central HTTP API. Remote daemons need no inbound port.
   signed cookie for guests. If no linked host is online, return 503 with an
   option to choose another project. Prefer the server on ties. Exclude a daemon after ten
   seconds without a poll. Pin submission to the displayed host even when
-  load changes. Switching hosts keeps the selected project or requires
-  another explicit selection if unavailable. The chosen daemon discovers repositories,
+  load changes. Switching hosts keeps the selected project. Require
+  [Sync](new-session.md) before starting with an unlinked project.
+  The chosen daemon discovers repositories,
   validates options, pulls, creates worktrees and starts workers locally.
   Side questions and debug links open on the originating host.
+- `HOST-sync` On explicit Sync, the target daemon clones the project's Git
+  origin using its own access and links the new checkout to the same project.
+  Always clone into `~/.hitch/projects/<name>` under the target Hitch user's
+  home directory, using the Hitch project name. Prefer the central server's
+  Git origin when available, otherwise use an online linked host's origin.
+  Include synced checkouts in repository discovery. Never replace an existing path.
 - `HOST-owner` A thread belongs to its original host. Its daemon handles
   transcript and image reads, session actions, streaming, steering,
   approval and model changes, PR follow-ups, worker recovery and cleanup.

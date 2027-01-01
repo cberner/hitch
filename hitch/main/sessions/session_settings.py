@@ -67,19 +67,17 @@ def _new_session_form_context(
         saved_repo = prefill_bare_repo_cwd
     elif not require_repo_selection and current_settings.last_selected_repo in repo_set:
         saved_repo = current_settings.last_selected_repo
-    new_session_projects = [
-        project for project in projects if project.repo_path in repo_set
-    ]
-    unavailable_project = (
-        current_project if django_settings.HITCH_HOSTS and current_project not in new_session_projects else None
-    )
-    current_new_session_project = (
-        None
-        if prefill_bare_repo_cwd or require_repo_selection or unavailable_project
-        else _new_session_project_for_dialog(
-            current_project, saved_repo, new_session_projects
-        )
-    )
+    local_projects = [project for project in projects if project.repo_path in repo_set]
+    new_session_projects = projects if django_settings.HITCH_HOSTS else local_projects
+    if prefill_bare_repo_cwd or require_repo_selection:
+        current_new_session_project = None
+    elif current_project in new_session_projects:
+        current_new_session_project = current_project
+    elif saved_repo:
+        current_new_session_project = next((p for p in local_projects if p.repo_path == saved_repo), None)
+    else:
+        choices = local_projects or new_session_projects
+        current_new_session_project = choices[0] if choices else None
     current_new_session_auto_pr = _effective_auto_pr_enabled(
         current_new_session_project,
         global_enabled=current_settings.auto_pr_enabled,
@@ -88,7 +86,7 @@ def _new_session_form_context(
         "repos": repos,
         "require_repo_selection": require_repo_selection,
         "new_session_projects": new_session_projects,
-        "unavailable_project": unavailable_project,
+        "needs_sync": current_new_session_project is not None and current_new_session_project not in local_projects,
         "new_session_url": reverse("new_session"),
         "new_session_cancel_url": reverse("index"),
         "initial_new_session_prompt": initial_prompt,
@@ -170,18 +168,6 @@ def _selected_repo_for_dialog(
     if selected_project is not None and selected_project.repo_path in repos:
         return selected_project.repo_path
     return saved_repo if saved_repo in repos else ""
-
-
-def _new_session_project_for_dialog(
-    selected_project: Project | None,
-    saved_repo: str,
-    projects: list[Project],
-) -> Project | None:
-    if selected_project is not None and selected_project in projects:
-        return selected_project
-    if saved_repo:
-        return next((project for project in projects if project.repo_path == saved_repo), None)
-    return projects[0] if projects else None
 
 
 def _selected_project_for_settings(

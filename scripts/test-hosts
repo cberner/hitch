@@ -10,6 +10,7 @@ import subprocess
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
@@ -254,6 +255,31 @@ assert "commit on {target}" in tree["commits"] and "dirty on {target}" in tree["
         form = get("/sessions/new/?host=b")
         assert b'value="b" selected>b<' in form
         csrf = re.search(b'name="csrfmiddlewaretoken" value="([^"]+)"', form).group(1).decode()
+        for source, target in (("a", "b"), ("b", "a")):
+            relative = f"src/checkout-{source}"
+            origin = f"https://example.org/team/{source}.git"
+            checkout = Path("/tmp", source, relative)
+            subprocess.run(["git", "clone", "-q", f"/tmp/{source}/repo", checkout], check=True)
+            subprocess.run(["git", "-C", checkout, "remote", "set-url", "origin", origin], check=True)
+            with override_settings(HITCH_HOST_ID=source):
+                sync_project = Project.create_with_checkout(name=f"Sync {source}", repo_path=str(checkout))
+            target_home = Path("/tmp", target)
+            # Resolve the test origin locally on the target without network access.
+            subprocess.run(["git", "config", "--file", target_home / ".gitconfig",
+                            f"url.{checkout.as_uri()}.insteadOf", origin], check=True)
+            payload = urllib.parse.urlencode({"csrfmiddlewaretoken": csrf, "project": sync_project.pk}).encode()
+            destination = target_home / ".hitch/projects" / sync_project.name
+            for _ in range(2):
+                with client.open(f"{ORIGIN}/projects/sync/?host={target}", payload, timeout=20) as response:
+                    assert json.load(response) == {"repo": str(destination)}
+            assert (destination / "tracked").read_text() == source
+            assert not (target_home / relative).exists()
+            assert not (destination / "dirty").exists()
+            linked = ProjectCheckout.objects.get(project=sync_project, host_id=target)
+            assert linked.repo_path == str(destination) and linked.git_common_dir == str(destination / ".git")
+            synced_form = get(f"/sessions/new/?host={target}&project={sync_project.pk}")
+            assert b"data-new-session-submit disabled" not in synced_form
+        print("Project sync cloned and linked under ~/.hitch/projects in both directions", flush=True)
         payload = encode_multipart(
             BOUNDARY,
             {

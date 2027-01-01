@@ -1,9 +1,11 @@
 import json
 import os
+import tempfile
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
+from pathlib import Path
 from types import SimpleNamespace
 from typing import override
 from unittest.mock import patch
@@ -43,7 +45,7 @@ from hitch.main.sessions import (
     turn_startup,
 )
 from hitch.main.sessions.session_metadata_display import _session_row_for_metadata
-from hitch.main.test.support import _make_model, _make_project, _seed_cookies
+from hitch.main.test.support import _git, _init_repo, _make_model, _make_project, _seed_cookies
 from hitch.main.views import common
 from hitch.main.views import settings as settings_views
 from hitch.main.workflows import pr_tracking
@@ -323,11 +325,16 @@ class HostTests(TestCase):
         ):
             page = self.client.get("/sessions/new/?host=a")
             self.assertLess(page.content.index(b"data-new-session-project"), page.content.index(b'id="execution-host"'))
-            self.assertContains(page, 'value="" selected disabled>Remote unavailable')
+            self.assertContains(page, f'value="{remote.pk}" selected')
+            self.assertContains(page, 'data-sync-project="/projects/sync/?host=a">Sync')
+            self.assertContains(page, "data-new-session-submit disabled")
             self.assertNotContains(page, f'value="{self.project.pk}" selected')
             self.assertNotContains(page, 'value="__bare_repo__" selected')
             page = self.client.get(f"/sessions/new/?host=a&project={self.project.pk}")
             self.assertContains(page, f'value="{self.project.pk}" selected')
+            self.assertContains(page, f'value="{remote.pk}"')
+            self.assertContains(page, 'data-sync-project="/projects/sync/?host=a" hidden')
+            self.assertNotContains(page, "data-new-session-submit disabled")
             _seed_cookies(self.client, hitch_selected_project_id=str(self.project.pk), hitch_last_selected_repo="/repo")
             page = self.client.get("/sessions/new/?host=a&project=__bare_repo__")
             self.assertContains(page, 'value="__bare_repo__" selected')
@@ -496,6 +503,48 @@ class HostTests(TestCase):
             settings_views._associate_existing_sessions_with_project(self.project, request)
         self.assertTrue(SessionMetadata.objects.get(thread_id="old").codex_archived)
         self.assertEqual(set(swarm.project_sessions().values_list("thread_id", flat=True)), {"visible", "remote"})
+
+    def test_sync_project_requires_a_valid_source_and_pinned_target(self) -> None:
+        data = {"project": self.project.pk}
+        with override_settings(HITCH_HOST_ID="b"):
+            self.assertEqual(self.client.get("/projects/sync/?host=b").status_code, 405)
+            self.assertEqual(self.client.post("/projects/sync/", data).status_code, 400)
+            self.assertEqual(self.client.post("/projects/sync/?host=b", {"project": "unknown"}).status_code, 400)
+            self.assertContains(self.client.post("/projects/sync/?host=b", data), "origin", status_code=400)
+            self.assertIsNone(Project.objects.get().local_checkout)
+
+    @override_settings(HITCH_DAEMONS={"b": _KEY})
+    def test_sync_uses_project_name_and_preserves_existing_checkout(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            home = Path(raw)
+            source = home / "different-name"
+            _init_repo(source)
+            origin = "https://example.org/team/repo.git"
+            _git(source, "remote", "add", "origin", origin)
+            with override_settings(HITCH_HOST_ID="b"):
+                project = _make_project("My project", str(source))
+            destination = home / ".hitch/projects/My project"
+            data = {"project": project.pk}
+
+            def forward(job: routing.Job) -> None:
+                self.assertEqual(job.host, "b")
+                self.assertEqual(json.loads(job.payload)["source_checkout"], str(source))
+                job.replies.put(({}, origin.encode()))
+
+            with (
+                patch.dict(os.environ, HOME=raw, GIT_CONFIG_COUNT="1",
+                           GIT_CONFIG_KEY_0=f"url.{source.as_uri()}.insteadOf", GIT_CONFIG_VALUE_0=origin),
+                patch.dict(routing._seen, {"b": time.monotonic()}),
+                patch.object(routing, "_enqueue", side_effect=forward),
+            ):
+                response = self.client.post("/projects/sync/?host=a", data)
+                self.assertEqual(response.json(), {"repo": str(destination)})
+                self.assertEqual((destination / "README.md").read_text(), "hello\n")
+                (destination / "local").touch()
+                self.assertEqual(self.client.post("/projects/sync/?host=a", data).status_code, 200)
+                self.assertTrue((destination / "local").exists())
+                self.assertEqual(Project.objects.get(pk=project.pk).repo_path, str(destination))
+                self.assertEqual(routing.project_clone_origin(project.pk), origin)
 
     def test_link_project_on_second_host(self) -> None:
         with (

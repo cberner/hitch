@@ -161,6 +161,16 @@
         .new-session-form [hidden] {
             display: none !important;
         }
+        .project-row {
+            display: flex;
+            gap: 0.5rem;
+        }
+        .project-row select { min-width: 0; }
+        .project-row .button {
+            background: var(--danger);
+            border-color: var(--danger);
+            color: var(--accent-fg);
+        }
         .new-session-model-fields {
             display: grid;
             grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -317,24 +327,28 @@
                     Image attachment
                     <input type="file" name="input_images" accept="{{ input_image_accept }}" multiple data-new-session-image-input>
                 </label>
-                <label>
-                    Project
-                    <select name="project" required data-new-session-project>
-                        {% if unavailable_project %}
-                        <option value="" selected disabled>{{ unavailable_project.name }} unavailable here. Choose a project.</option>
+                <div class="new-session-field">
+                    <label for="new-session-project">Project</label>
+                    <div class="project-row">
+                        <select id="new-session-project" name="project" required data-new-session-project>
+                            {% for project in new_session_projects %}
+                            <option
+                                value="{{ project.pk }}"{% if project.pk == current_new_session_project_id %} selected{% endif %}
+                                {% if project.repo_path not in repos %}data-needs-sync{% endif %}
+                                data-auto-pr-default="{% if project.auto_pr_mode == project_auto_pr_on %}true{% elif project.auto_pr_mode == project_auto_pr_off %}false{% elif current_auto_pr %}true{% else %}false{% endif %}"
+                            >{{ project.name }}</option>
+                            {% endfor %}
+                            <option
+                                value="{{ bare_repo_project_value }}"{% if not current_new_session_project_id %} selected{% endif %}
+                                data-auto-pr-default="{% if current_auto_pr %}true{% else %}false{% endif %}"
+                            >&lt;bare repo&gt;</option>
+                        </select>
+                        {% if host_ids %}
+                        <button class="button" type="button" data-sync-project="{% url 'sync_project' %}?host={{ current_host }}"{% if not needs_sync %} hidden{% endif %}>Sync</button>
                         {% endif %}
-                        {% for project in new_session_projects %}
-                        <option
-                            value="{{ project.pk }}"{% if project.pk == current_new_session_project_id %} selected{% endif %}
-                            data-auto-pr-default="{% if project.auto_pr_mode == project_auto_pr_on %}true{% elif project.auto_pr_mode == project_auto_pr_off %}false{% elif current_auto_pr %}true{% else %}false{% endif %}"
-                        >{{ project.name }}</option>
-                        {% endfor %}
-                        <option
-                            value="{{ bare_repo_project_value }}"{% if not current_new_session_project_id and not unavailable_project %} selected{% endif %}
-                            data-auto-pr-default="{% if current_auto_pr %}true{% else %}false{% endif %}"
-                        >&lt;bare repo&gt;</option>
-                    </select>
-                </label>
+                    </div>
+                    <p class="empty-repos" role="alert" data-sync-error hidden></p>
+                </div>
                 {% if not btw %}{% include "_host_picker.html" %}{% endif %}
                 <div class="new-session-model-fields">
                     {% include "_model_effort_fields.html" %}
@@ -361,7 +375,7 @@
                     </select>
                     {% else %}
                     <select id="new-session-cwd" name="cwd" required disabled data-new-session-repo></select>
-                    <p class="empty-repos">No git repositories found within two levels of your home directory.</p>
+                    <p class="empty-repos" data-no-repos>No Git repositories found on this host.</p>
                     {% endif %}
                 </div>
                 <label class="checkbox-label">
@@ -376,7 +390,7 @@
                 </label>
                 <div class="actions">
                     <a class="button secondary" href="{{ new_session_cancel_url }}">Cancel</a>
-                    <button type="submit" class="button" data-new-session-submit {% if not repos %}disabled{% endif %}>Start session</button>
+                    <button type="submit" class="button" data-new-session-submit {% if not repos or needs_sync %}disabled{% endif %}>Start session</button>
                 </div>
             </form>
         </section>
@@ -416,6 +430,8 @@
                 }
             });
             const newSessionProjectSelect = newSessionForm && newSessionForm.querySelector("[data-new-session-project]");
+            const syncButton = newSessionForm.querySelector("[data-sync-project]");
+            const syncError = newSessionForm.querySelector("[data-sync-error]");
             const newSessionRepoField = newSessionForm && newSessionForm.querySelector("[data-new-session-repo-field]");
             const newSessionRepoSelect = newSessionForm && newSessionForm.querySelector("[data-new-session-repo]");
             const newSessionAutoPr = newSessionForm && newSessionForm.querySelector("[data-new-session-auto-pr]");
@@ -436,8 +452,54 @@
                     submitter.click();
                 }
             }
+            function updateProjectAvailability() {
+                const option = newSessionProjectSelect.selectedOptions[0];
+                const needsSync = option?.hasAttribute("data-needs-sync");
+                if (syncButton) syncButton.hidden = !needsSync;
+                newSessionSubmit.disabled = !option || needsSync
+                    || (option.value === bareRepoProjectValue && newSessionRepoSelect.disabled);
+            }
+            syncButton?.addEventListener("click", async () => {
+                const option = newSessionProjectSelect.selectedOptions[0];
+                const host = document.getElementById("execution-host");
+                if (host) host.disabled = true;
+                newSessionProjectSelect.disabled = syncButton.disabled = true;
+                syncButton.textContent = "Syncing…";
+                syncError.hidden = true;
+                try {
+                    const response = await fetch(syncButton.dataset.syncProject, {
+                        method: "POST",
+                        body: new URLSearchParams({
+                            project: option.value,
+                            csrfmiddlewaretoken: newSessionForm.elements.csrfmiddlewaretoken.value,
+                        }),
+                    });
+                    const result = await response.json();
+                    if (!response.ok || !result.repo) {
+                        syncError.textContent = result.error || "Sync failed. Try again.";
+                        syncError.hidden = false;
+                        return;
+                    }
+                    option.removeAttribute("data-needs-sync");
+                    if (![...newSessionRepoSelect.options].some(item => item.value === result.repo)) {
+                        newSessionRepoSelect.add(new Option(result.repo, result.repo));
+                    }
+                    newSessionRepoSelect.disabled = false;
+                    newSessionRepoField.querySelector("[data-no-repos]")?.remove();
+                } catch {
+                    syncError.textContent = "Could not confirm sync. Check the host and try again.";
+                    syncError.hidden = false;
+                } finally {
+                    if (host) host.disabled = false;
+                    newSessionProjectSelect.disabled = syncButton.disabled = false;
+                    syncButton.textContent = "Sync";
+                    updateProjectAvailability();
+                }
+            });
             function syncNewSessionProjectFields() {
                 if (!newSessionProjectSelect) return;
+                syncError.hidden = true;
+                updateProjectAvailability();
                 const selectedProject = newSessionProjectSelect.value;
                 let hasRecentPrompts = false;
                 promptHistory.querySelectorAll("[data-prompt-project]").forEach((entry) => {
@@ -489,6 +551,10 @@
                     requestSubmit(newSessionForm, newSessionSubmit);
                 });
                 newSessionForm.addEventListener("submit", (event) => {
+                    if (newSessionSubmit.disabled) {
+                        event.preventDefault();
+                        return;
+                    }
                     if (!requireNewSessionPromptOrImages()) {
                         event.preventDefault();
                         if (newSessionInput) newSessionInput.focus();

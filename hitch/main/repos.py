@@ -1,5 +1,6 @@
 """Discover, identify, and update local git repositories."""
 
+import re
 import subprocess
 import tempfile
 import time
@@ -13,6 +14,61 @@ _GIT_TIMEOUT_SECONDS = 10
 _GIT_PULL_TIMEOUT_SECONDS = 120
 _DEFAULT_BRANCH_NAMES = ("main", "master", "trunk", "develop")
 _DEFAULT_BRANCH_HEAD_REFS = ("refs/remotes/origin/HEAD",)
+_SYNC_PROJECTS_DIR = Path(".hitch/projects")
+_CLONE_ORIGIN = re.compile(
+    r"(?:(?:https://|ssh://(?:[\w.-]+@)?)[\w.][\w.-]*(?::\d+)?/|(?:[\w.-]+@)?[\w.][\w.-]*:)"
+    r"(?:[\w.-]+/)*[\w.-]+/?"
+)
+
+
+class ProjectSyncError(Exception):
+    """The target host could not prepare a new project checkout."""
+
+
+def clone_origin(cwd: str) -> str:
+    """Only share portable SSH/HTTPS origins without embedded credentials."""
+    checkout = Path(cwd)
+    if not (checkout / ".git").exists():
+        return ""
+    url = (_git_output(checkout, ["config", "--local", "--get", "remote.origin.url"]) or "").rstrip("\n")
+    return url if _CLONE_ORIGIN.fullmatch(url) else ""
+
+
+def sync_destination(name: str) -> Path:
+    if name in {"", ".", "..", ".git"} or Path(name).name != name or "\x00" in name:
+        raise ProjectSyncError("The project name must be a single directory name.")
+    return Path.home() / _SYNC_PROJECTS_DIR / name
+
+
+def clone_project(origin: str, name: str) -> Path:
+    if not _CLONE_ORIGIN.fullmatch(origin):
+        raise ProjectSyncError("Invalid project origin.")
+    destination = sync_destination(name)
+    parent = destination.parent
+    try:
+        for ancestor in (parent.parent, parent):
+            if ancestor.is_symlink() or (ancestor / ".git").exists():
+                raise ProjectSyncError(f"Cannot create project checkouts inside {ancestor}.")
+            ancestor.mkdir(exist_ok=True)
+        if destination.exists() or destination.is_symlink():
+            raise ProjectSyncError(f"{destination} already exists. Link an existing checkout in Create project.")
+        # Keep incomplete clones below the discovery depth and publish only on success.
+        with tempfile.TemporaryDirectory(dir=parent) as staging:
+            checkout = Path(staging) / "checkout"
+            result = run_git(
+                staging, ["clone", "--no-recurse-submodules", "--", origin, str(checkout)],
+                hooks_path=Path(staging) / "hooks", timeout=_GIT_PULL_TIMEOUT_SECONDS,
+            )
+            if result.returncode or repo_root(checkout) != checkout.resolve():
+                raise ProjectSyncError("Clone failed. Check this host's access to the project's origin.")
+            if destination.exists() or destination.is_symlink():
+                raise ProjectSyncError(f"{destination} appeared during sync. Check the checkout and try again.")
+            checkout.rename(destination)
+    except GitCommandError as exc:
+        raise ProjectSyncError("Git could not start or the clone timed out.") from exc
+    except OSError as exc:
+        raise ProjectSyncError(f"Could not clone into {destination}. Check disk space and permissions.") from exc
+    return destination
 
 
 class AutoPullError(Exception):
@@ -28,7 +84,7 @@ class AutoPullResult:
 
 
 def discover_repos(home: Path | None = None, *, max_depth: int = 2) -> list[Path]:
-    """Return git repo roots within ``max_depth`` directory levels of ``home``.
+    """Return git repo roots within the home scan and managed project directory.
 
     A directory is considered a repo root when it contains a ``.git`` entry,
     which matches both standard checkouts (directory) and worktrees/submodules
@@ -40,6 +96,8 @@ def discover_repos(home: Path | None = None, *, max_depth: int = 2) -> list[Path
 
     found: dict[Path, Path] = {}
     _walk(base, depth=0, max_depth=max_depth, found=found)
+    if max_depth == 2 and not (base / _SYNC_PROJECTS_DIR / ".git").exists():
+        _walk(base / _SYNC_PROJECTS_DIR, depth=0, max_depth=1, found=found)
     return sorted(found.values())
 
 

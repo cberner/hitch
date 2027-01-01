@@ -16,6 +16,7 @@ from django.core.management.base import BaseCommand, CommandError
 from django.db import close_old_connections
 from django.http import HttpResponse, StreamingHttpResponse
 
+from hitch.main import repos
 from hitch.main.runtime import session_tool
 from hitch.main.runtime.daemon_client import post
 
@@ -43,6 +44,9 @@ def _serve(handler: WSGIHandler, info: dict[str, Any], body: bytes) -> None:
 
     close_old_connections()
     try:
+        if "source_checkout" in info:
+            reply(repos.clone_origin(info["source_checkout"]).encode(), True)
+            return
         if "session_caller_host" in info:
             reply(session_tool.owner_request(info["session_caller_host"], body), True)
             return

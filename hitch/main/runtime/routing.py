@@ -18,9 +18,10 @@ from django.urls import Resolver404, resolve, reverse
 from django.utils.html import format_html
 from django.views.decorators.csrf import csrf_exempt
 
+from hitch.main import repos
 from hitch.main.models import CodexInstance, ProjectCheckout, SessionMetadata, UserSettings, current_host
 from hitch.main.runtime import daemon_client, session_tool, streaming
-from hitch.main.runtime.api import dispatch
+from hitch.main.runtime.api import dispatch, operation
 from hitch.main.runtime.input_images import _INPUT_IMAGE_MAX_REQUEST_BYTES
 from hitch.main.sessions.settings_cookies import _SELECTED_PROJECT_COOKIE, _read_cookie, _valid_selected_project_id
 
@@ -71,7 +72,7 @@ def _owner(request: HttpRequest) -> str:
         return current_host()
     if match.url_name == "new_session" and "host" not in request.GET:
         return _placement(request)
-    if match.url_name in {"new_session", "new_project", "profile", "nuke_codex", "usage_refresh"}:
+    if match.url_name in {"new_session", "new_project", "sync_project", "profile", "nuke_codex", "usage_refresh"}:
         return request.GET.get("host", current_host())
     thread = match.kwargs.get("session_id")
     if not thread:
@@ -157,6 +158,31 @@ def _poll(host: str) -> bytes:
             if _waiters.get(host) is waiter:
                 del _waiters[host]
             streaming.LONG_REQUEST_SLOTS.release()
+
+
+@operation("projects/clone-origin")
+def project_clone_origin(project_id: int) -> str:
+    # The server's own checkout takes precedence, even during a remote API call.
+    checkouts = ProjectCheckout.objects.filter(project_id=project_id)
+    master = checkouts.filter(host_id=settings.HITCH_HOST_ID).first()
+    if master and (origin := repos.clone_origin(master.repo_path)):
+        return origin
+    for checkout in checkouts.exclude(host_id=current_host()).order_by("pk"):
+        if checkout.host_id not in settings.HITCH_DAEMONS or not online(checkout.host_id):
+            continue
+        job = Job(checkout.host_id, b"")
+        header = {"id": job.key, "hosts": settings.HITCH_HOSTS, "source_checkout": checkout.repo_path}
+        job.payload = json.dumps(header).encode() + b"\n"
+        _enqueue(job)
+        try:
+            _, data = job.replies.get(timeout=5)
+            if data:
+                return data.decode(errors="replace")
+        except Empty:
+            continue
+        finally:
+            job.close()
+    return ""
 
 
 def forward_session(caller_host: str, owner: str, body: bytes) -> bytes:

@@ -4,6 +4,7 @@ import math
 import re
 from collections.abc import Iterable
 from itertools import batched
+from pathlib import Path
 from typing import Any
 
 from django.conf import settings as django_settings
@@ -12,6 +13,7 @@ from django.http import (
     HttpRequest,
     HttpResponse,
     HttpResponseBadRequest,
+    JsonResponse,
 )
 from django.shortcuts import redirect, render
 from django.urls import reverse
@@ -30,7 +32,7 @@ from hitch.main.models import (
     current_host,
 )
 from hitch.main.repos import same_repo_or_worktree
-from hitch.main.runtime import app_server_pool, shared, systemd_isolation
+from hitch.main.runtime import app_server_pool, routing, shared, systemd_isolation
 from hitch.main.runtime.api import operation
 from hitch.main.sessions import session_index
 from hitch.main.sessions.hitch_instructions import DEFAULT_HITCH_EXTRA_INSTRUCTIONS
@@ -484,6 +486,36 @@ def new_project(request: HttpRequest) -> HttpResponse:
     response = redirect("index")
     _apply_cookie_updates(response, _settings_cookie_updates(values))
     return response
+
+
+@require_http_methods(["POST"])
+def sync_project(request: HttpRequest) -> JsonResponse:
+    if not django_settings.HITCH_HOSTS or request.GET.get("host") != current_host():
+        return JsonResponse({"error": "Select an execution host."}, status=400)
+    project, error = common._posted_project(request.POST.get("project"))
+    if not project:
+        return JsonResponse({"error": error or "Choose a project."}, status=400)
+    if project.local_checkout and Path(project.repo_path) in repos_module.discover_repos():
+        return JsonResponse({"repo": project.repo_path})
+
+    try:
+        destination = str(repos_module.sync_destination(project.name))
+        if project.local_checkout and project.repo_path != destination:
+            return JsonResponse({"error": "This project is linked to a different path on this host."}, status=409)
+        if any(p.pk != project.pk and p.repo_path == destination for p in shared.projects()):
+            return JsonResponse({"error": "Another project is linked to this path on this host."}, status=409)
+        origin = routing.project_clone_origin(project.pk)
+        if not origin:
+            return JsonResponse({"error": "No online checkout with a usable SSH or HTTPS origin."}, status=400)
+        checkout = repos_module.clone_project(origin, project.name)
+        if not project.local_checkout:
+            _link_checkout(project.pk, str(checkout), str((checkout / ".git").resolve()))
+    except repos_module.ProjectSyncError as exc:
+        return JsonResponse({"error": str(exc)}, status=400)
+    except IntegrityError:
+        return JsonResponse({"error": "Project or checkout already linked. Reload to check the link."}, status=409)
+    return JsonResponse({"repo": str(checkout)})
+
 
 @require_http_methods(["POST"])
 def edit_project(request: HttpRequest) -> HttpResponse:
