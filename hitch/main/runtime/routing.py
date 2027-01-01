@@ -20,8 +20,8 @@ from django.views.decorators.csrf import csrf_exempt
 
 from hitch.main import repos
 from hitch.main.models import CodexInstance, ProjectCheckout, SessionMetadata, UserSettings, current_host
-from hitch.main.runtime import daemon_client, session_tool, streaming
-from hitch.main.runtime.api import dispatch, operation
+from hitch.main.runtime import daemon_client, host_tasks, session_tool, streaming
+from hitch.main.runtime.api import caller_host, dispatch, operation
 from hitch.main.runtime.input_images import _INPUT_IMAGE_MAX_REQUEST_BYTES
 from hitch.main.sessions.settings_cookies import _SELECTED_PROJECT_COOKIE, _read_cookie, _valid_selected_project_id
 
@@ -29,6 +29,9 @@ _REQUEST_HEADERS = (
     "Accept", "Content-Type", "Cookie", "Origin", "Referer", "Last-Event-ID", "If-None-Match",
     "X-CSRFToken", "X-Hitch-Refresh", "X-Requested-With",
 )
+_versions: dict[str, str] = {}
+_PROJECT_ROUTES = {"new_session", "new_project", "sync_project"}
+_HOST_ROUTES = _PROJECT_ROUTES | {"profile", "nuke_codex", "usage_refresh"}
 _seen: dict[str, float] = {}
 _lock = threading.Lock()
 _pending = threading.BoundedSemaphore(8)
@@ -41,7 +44,11 @@ _MAX_WAITERS = 32
 
 def online(host: str) -> bool:
     last_poll = _seen.get(host)
-    return host == current_host() or (last_poll is not None and time.monotonic() - last_poll < _OFFLINE_SECONDS)
+    return host == settings.HITCH_HOST_ID or (last_poll is not None and time.monotonic() - last_poll < _OFFLINE_SECONDS)
+
+
+def supports_tasks(host: str) -> bool:
+    return host in settings.HITCH_DAEMONS and host in _versions and online(host)
 
 
 def _placement(request: HttpRequest) -> str:
@@ -72,7 +79,7 @@ def _owner(request: HttpRequest) -> str:
         return current_host()
     if match.url_name == "new_session" and "host" not in request.GET:
         return _placement(request)
-    if match.url_name in {"new_session", "new_project", "sync_project", "profile", "nuke_codex", "usage_refresh"}:
+    if match.url_name in _HOST_ROUTES:
         return request.GET.get("host", current_host())
     thread = match.kwargs.get("session_id")
     if not thread:
@@ -221,6 +228,10 @@ def daemon_api(request: HttpRequest, operation: str) -> HttpResponse:
         finally:
             _pending.release()
     if operation == "poll":
+        if request.headers.get("X-Hitch-Tasks") == "1":
+            _versions[host] = request.headers.get("X-Hitch-Revision", "")[:64]
+        else:
+            _versions.pop(host, None)
         return HttpResponse(_poll(host), content_type="application/octet-stream")
     if operation == "reply":
         header, _, chunk = request.read().partition(b"\n")
@@ -262,19 +273,43 @@ class HostRouter:
         if not _pending.acquire(blocking=False):
             return HttpResponse("Hitch busy", status=503)
         try:
+            route = resolve(request.path_info).url_name
+            if route in _HOST_ROUTES:
+                request.META["hitch.target"] = owner
+                if route == "new_session":
+                    request.META["hitch.revision"] = _versions.get(owner, "")
+                # Scope checkout and session metadata queries to the selected host.
+                # Profile aggregation still runs in the server's own index context.
+                token = caller_host.set(owner if route in _PROJECT_ROUTES else None)
+                try:
+                    return self.get_response(request)
+                finally:
+                    caller_host.reset(token)
             return _forward(request, owner)
         finally:
             _pending.release()
 
+    def process_exception(self, request: HttpRequest, exception: Exception) -> HttpResponse | None:
+        if isinstance(exception, host_tasks.HostUnavailableError):
+            return JsonResponse({"error": str(exception)}, status=503)
+        return None
+
 
 def _forward(request: HttpRequest, owner: str) -> HttpResponseBase:
+    from hitch.main.sessions.hitch_instructions import DEFAULT_HITCH_EXTRA_INSTRUCTIONS
+    from hitch.main.sessions.session_settings import (
+        _guest_model_preferences_are_missing,
+        _stored_settings_with_local_defaults,
+    )
+
+    defaults = _stored_settings_with_local_defaults(request)
+    if defaults.hitch_extra_instructions is None:
+        defaults = defaults._replace(hitch_extra_instructions=DEFAULT_HITCH_EXTRA_INSTRUCTIONS)
     headers = {key: request.headers[key] for key in _REQUEST_HEADERS if key in request.headers}
-    # Forward preferences and CSRF cookies, keeping the login session on the origin.
-    if settings.SESSION_COOKIE_NAME in request.COOKIES:
-        headers["Cookie"] = "; ".join(
-            item for item in headers.get("Cookie", "").split(";")
-            if item.partition("=")[0].strip() != settings.SESSION_COOKIE_NAME
-        )
+    headers["Cookie"] = "; ".join(
+        item for item in headers.get("Cookie", "").split(";")
+        if item.partition("=")[0].strip() in {settings.CSRF_COOKIE_NAME, "messages"}
+    )
     headers["Host"] = request.get_host()
     body = request.read(_INPUT_IMAGE_MAX_REQUEST_BYTES + 1)
     if len(body) > _INPUT_IMAGE_MAX_REQUEST_BYTES:
@@ -282,6 +317,8 @@ def _forward(request: HttpRequest, owner: str) -> HttpResponseBase:
     job = Job(owner, b"")
     header = json.dumps({
         "user": [request.user.pk, request.user.get_username()] if request.user.is_authenticated else None,
+        "settings": defaults._asdict(),
+        "guest_model_unset": _guest_model_preferences_are_missing(request),
         "id": job.key, "headers": headers, "path": request.get_full_path(), "method": request.method,
         "scheme": request.scheme, "hosts": settings.HITCH_HOSTS,
         "offline": [host for host in settings.HITCH_HOSTS if not online(host)],

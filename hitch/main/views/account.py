@@ -17,7 +17,7 @@ from django.views.decorators.http import require_http_methods
 from hitch.main.models import (
     UserSettings,
 )
-from hitch.main.runtime import reconciliation
+from hitch.main.runtime import host_tasks, reconciliation
 from hitch.main.sessions.project_visibility import (
     _metadata_by_thread_id as _metadata_by_thread_id,
 )
@@ -149,6 +149,11 @@ def logout(request: HttpRequest) -> HttpResponse:
         _apply_cookie_updates(response, _settings_cookie_updates(values))
     return response
 
+@host_tasks.task("account/cleanup")
+def _cleanup() -> int:
+    return reconciliation.nuke_codex_app_servers()
+
+
 @require_http_methods(["POST"])
 def nuke_codex(request: HttpRequest) -> HttpResponse:
     """SIGKILL every Codex app-server Hitch started, then return to the profile.
@@ -159,8 +164,9 @@ def nuke_codex(request: HttpRequest) -> HttpResponse:
     """
     if _authenticated_user(request) is None:
         return HttpResponseForbidden("authentication required")
-    killed = reconciliation.nuke_codex_app_servers()
-    host = f"&host={django_settings.HITCH_HOST_ID}" if django_settings.HITCH_HOSTS else ""
+    target = request.META.get("hitch.target", django_settings.HITCH_HOST_ID)
+    killed = host_tasks.run(target, _cleanup)
+    host = f"&host={target}" if django_settings.HITCH_HOSTS else ""
     return redirect(f"{reverse('profile')}?nuked={killed}{host}")
 
 def _import_cookie_settings_to_user(request: HttpRequest, user: Any) -> UserSettings:

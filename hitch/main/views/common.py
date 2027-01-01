@@ -48,6 +48,7 @@ from hitch.main.runtime import (
     app_server_pool,
     codex_events,
     codex_pool,
+    host_tasks,
     reconciliation,
     rollout,
     shared,
@@ -354,6 +355,11 @@ def _prevent_stale_cache(response: HttpResponse) -> HttpResponse:
     response["Cache-Control"] = "no-store"
     return response
 
+@host_tasks.task("account/quota")
+def _host_quota(enable_memories: bool) -> caches._RateLimitsUsageState:
+    return caches._rate_limits_for_usage_context(enable_memories=enable_memories)
+
+
 def _usage_context(request: HttpRequest) -> UsageContext:
     stored_settings = _stored_settings(request)
     models_data = caches._cached_models_data(enable_memories=stored_settings.enable_memories)
@@ -361,8 +367,8 @@ def _usage_context(request: HttpRequest) -> UsageContext:
     resolved_settings = _resolved_settings(request, models_data)
     current_settings = resolved_settings.values
     cookie_updates = resolved_settings.cookie_updates
-    rate_limits_state = caches._rate_limits_for_usage_context(
-        enable_memories=current_settings.enable_memories
+    rate_limits_state = host_tasks.run(
+        request.META.get("hitch.target", django_settings.HITCH_HOST_ID), _host_quota, current_settings.enable_memories
     )
     # Observe completion before reading the data it certifies. Otherwise a
     # worker finishing during aggregation could label older counts as final.
@@ -1610,7 +1616,10 @@ def _has_input_image_uploads(request: HttpRequest) -> bool:
     return bool(_posted_input_image_uploads(request))
 
 def _save_posted_input_images(request: HttpRequest) -> tuple[list[str], str | None]:
-    uploads = _posted_input_image_uploads(request)
+    return _save_input_images(_posted_input_image_uploads(request))
+
+
+def _save_input_images(uploads: list[UploadedFile]) -> tuple[list[str], str | None]:
     if not uploads:
         return [], None
     if len(uploads) > _INPUT_IMAGE_MAX_COUNT:

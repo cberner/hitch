@@ -233,7 +233,7 @@ class ServerRevisionContextTests(SimpleTestCase):
 
         self.assertEqual(context, {"server_git_hash": "abc123"})
         mock_run.assert_called_once_with(
-            ["git", "-C", "/srv/hitch", "rev-parse", "--short=6", "HEAD"],
+            ["git", "-C", "/srv/hitch", "rev-parse", "HEAD"],
             capture_output=True,
             check=True,
             text=True,

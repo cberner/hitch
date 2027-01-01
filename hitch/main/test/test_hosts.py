@@ -6,13 +6,15 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 from pathlib import Path
+from queue import Empty
 from types import SimpleNamespace
 from typing import override
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 from django.contrib.auth import get_user_model
 from django.contrib.auth.models import AnonymousUser
 from django.core.exceptions import ImproperlyConfigured
+from django.core.files.uploadedfile import SimpleUploadedFile
 from django.db import IntegrityError, OperationalError, connection
 from django.http import StreamingHttpResponse
 from django.test import LiveServerTestCase, RequestFactory, TestCase, TransactionTestCase, override_settings
@@ -28,6 +30,7 @@ from hitch.main.runtime import (
     codex_events,
     daemon_client,
     host_refresh,
+    host_tasks,
     quota_watch,
     rate_limit,
     reconciliation,
@@ -115,8 +118,24 @@ class DaemonTests(TransactionTestCase):
             self.assertEqual(routing._poll("b"), b"work")
             condition.assert_not_called()
 
+    def test_daemon_rejects_non_session_pages_and_reports_task_errors(self) -> None:
+        handler = MagicMock()
+        info = {
+            "id": "job", "path": "/sessions/new/", "method": "GET", "scheme": "https",
+            "headers": {}, "settings": {}, "guest_model_unset": False, "offline": [],
+        }
+        with patch.object(hitch_daemon, "post") as send:
+            hitch_daemon._serve(handler, info, b"")
+            self.assertIn(b'"status": 503', send.call_args.args[1])
+            hitch_daemon._serve(handler, {**info, "task": "projects/destination", "arguments": {"name": ".."}}, b"")
+            self.assertIn(b"ProjectSyncError", send.call_args.args[1])
+            with self.assertLogs(hitch_daemon.logger, "ERROR"):
+                hitch_daemon._serve(handler, {**info, "task": "account/cleanup", "arguments": {"extra": 1}}, b"")
+            self.assertIn(b'"failed": true', send.call_args.args[1])
+        handler.get_response.assert_not_called()
+
     def test_api_contract(self) -> None:
-        for handler in api._handlers.values():
+        for handler in [*api._handlers.values(), *host_tasks._handlers.values()]:
             api._schema(handler)
         for operation in ("workers/find", "poll", "reply", "session"):
             self.assertEqual(self.client.post(f"/_hitch/v1/{operation}/").status_code, 403)
@@ -347,6 +366,109 @@ class HostTests(TestCase):
         _seed_cookies(self.client, hitch_selected_project_id=str(self.project.pk))
         self.assertEqual(self.client.get("/sessions/new/").status_code, 503)
 
+    @override_settings(HITCH_DAEMONS={"b": _KEY})
+    def test_central_new_session_uses_host_data_and_warns_about_versions(self) -> None:
+        url = f"/sessions/new/?host=b&project={self.project.pk}"
+        with (
+            patch.dict(routing._seen, {"b": time.monotonic()}),
+            patch.dict(routing._versions, {}, clear=True),
+            patch.object(routing, "_forward", side_effect=AssertionError("forwarded browser request")),
+            patch("hitch.main.views.new_session.server_git_hash", return_value="abc123"),
+            patch("hitch.main.context_processors.server_git_hash", return_value="abc123"),
+            patch("hitch.main.repos.discover_repos", side_effect=AssertionError("local discovery")),
+        ):
+            page = self.client.get(url)
+            self.assertContains(page, "Update and restart")
+            self.assertContains(page, "data-new-session-submit disabled")
+            self.assertEqual(self.client.post(url, {"cwd": "/repo", "prompt": "start"}).status_code, 503)
+
+            def respond(job: routing.Job) -> None:
+                info = json.loads(job.payload)
+                self.assertEqual(job.host, "b")
+                self.assertEqual(info["task"], "sessions/options")
+                self.assertNotIn("headers", info)
+                job.replies.put(({"done": True}, b'[["/remote"], [{"id": "host-model"}]]'))
+
+            with patch.object(routing, "_enqueue", respond):
+                with patch.object(routing, "_POLL_SECONDS", 0):
+                    self.client.post(
+                        "/_hitch/v1/poll/", HTTP_X_HITCH_HOST="b", HTTP_AUTHORIZATION=f"Bearer {_KEY}",
+                        HTTP_X_HITCH_TASKS="1", HTTP_X_HITCH_REVISION="def456",
+                    )
+                page = self.client.get(url)
+                self.assertContains(page, "b runs Hitch def456. The server runs abc123.")
+                self.assertContains(page, 'value="host-model"')
+                self.assertContains(page, 'value="/remote"')
+                self.assertContains(page, 'data-sync-project="/projects/sync/?host=b">Sync')
+                self.assertContains(page, 'action="/sessions/new/?host=b"')
+                self.assertContains(page, "data-new-session-submit disabled")
+                routing._versions["b"] = "abc123"
+                self.assertNotContains(self.client.get(url), "data-version-warning")
+            self.assertEqual(self.project.repo_path, "/repo")
+
+    @override_settings(HITCH_DAEMONS={"b": _KEY})
+    def test_launch_sends_resolved_settings_and_binary_images_only_once(self) -> None:
+        user = get_user_model().objects.create_user("viewer")
+        saved = UserSettings.objects.create(
+            user=user, model="worker-model", reasoning_effort="high", sandbox_policy="readOnly",
+            extra_system_prompt="Personal guidance", hitch_extra_instructions="Custom guidance",
+        )
+        self.client.force_login(user)
+        tasks = []
+
+        def execute(job: routing.Job) -> None:
+            header, _, body = job.payload.partition(b"\n")
+            info = json.loads(header)
+            tasks.append(info["task"])
+            self.assertNotIn("headers", info)
+            with patch.object(hitch_daemon, "post") as send, patch.object(hitch_daemon, "close_old_connections"):
+                hitch_daemon._serve(MagicMock(), info, body)
+                send.assert_called_once()
+                reply, _, data = send.call_args.args[1].partition(b"\n")
+                job.replies.put((json.loads(reply), data))
+
+        with (
+            tempfile.TemporaryDirectory() as raw,
+            patch.dict(routing._seen, {"b": time.monotonic()}),
+            patch.dict(routing._versions, {"b": "def456"}),
+            patch.object(routing, "_enqueue", execute),
+            patch("hitch.main.repos.discover_repos", return_value=["/remote"]),
+            patch("hitch.main.views.new_session._start_models", return_value=[_make_model("worker-model")]),
+            patch("hitch.main.runtime.codex_pool.input_attachments_dir", return_value=Path(raw)),
+            patch("hitch.main.runtime.codex_pool.thread_path_for_instance", return_value=None),
+            patch("hitch.main.runtime.codex_pool.spawn_new_session") as spawn,
+        ):
+            spawn.return_value.thread_id = "started"
+            images = [b"GIF89a\x00\n", b"\x89PNG\r\n\x1a\n"]
+            post = {"project": "__bare_repo__", "cwd": "/remote", "prompt": "start", "web_search_mode": "cached"}
+            response = self.client.post("/sessions/new/?host=b", {
+                **post, "input_images": [SimpleUploadedFile("image", data) for data in images],
+            })
+            self.assertEqual(response.status_code, 302)
+            self.assertEqual(tasks, ["sessions/preflight", "sessions/start"])
+            spawn.assert_called_once()
+            args = spawn.call_args.kwargs
+            self.assertEqual([Path(path).read_bytes() for path in args["input_image_paths"]], images)
+            self.assertEqual(args["model"], "worker-model")
+            self.assertEqual(args["sandbox_policy"], "readOnly")
+            self.assertEqual(args["developer_instructions"], "Personal guidance")
+            self.assertIn("Custom guidance", args["hitch_extra_instructions"])
+            self.assertEqual(args["web_search_mode"], "cached")
+            saved.refresh_from_db()
+            self.assertEqual(saved.last_selected_repo, "/remote")
+            self.assertEqual(SessionMetadata.all_hosts.get(thread_id="started").host_id, "b")
+
+            def lose_launch_response(job: routing.Job) -> tuple[dict[str, object], bytes]:
+                if tasks[-1] == "sessions/start":
+                    raise Empty
+                return job.replies.get_nowait()
+
+            spawn.return_value.thread_id = "lost"
+            with patch.object(routing.Job, "receive", lose_launch_response):
+                self.assertEqual(self.client.post("/sessions/new/?host=b", post).status_code, 503)
+            self.assertEqual(tasks, ["sessions/preflight", "sessions/start"] * 2)
+            self.assertFalse(routing._jobs)
+
     def test_usage_on_another_host_preserves_model_preferences(self) -> None:
         user = get_user_model().objects.create_user("viewer")
         saved = UserSettings.objects.create(user=user, model="remote-model", reasoning_effort="high")
@@ -373,14 +495,18 @@ class HostTests(TestCase):
         def reply(job: routing.Job) -> None:
             info = json.loads(job.payload.partition(b"\n")[0])
             self.assertEqual(info["user"], [7, "viewer"])
+            with override_settings(HITCH_SERVER_URL="https://example.test"):
+                forwarded = hitch_daemon._request(info, b"")
+                self.assertEqual(session_settings._stored_settings(forwarded).model, "master-model")
             self.assertEqual(info["headers"]["Cookie"].strip(), "csrftoken=keep")
             headers = [("Content-Type", content_type), ("Content-Length", "3")]
             job.replies.put(({"done": False, "status": 200, "headers": headers, "cookies": []}, b""))
             job.replies.put(({"done": False}, b"png"))
             job.replies.put(({"done": True}, b""))
 
-        request = RequestFactory().get("/image/", HTTP_COOKIE="sessionid=private; csrftoken=keep")
-        request.user = get_user_model()(pk=7, username="viewer")
+        request = RequestFactory().get("/image/", HTTP_COOKIE="sessionid=private; csrftoken=keep; hitch_model=private")
+        request.user = get_user_model().objects.create_user(pk=7, username="viewer")
+        UserSettings.objects.create(user=request.user, model="master-model")
         with patch.object(streaming, "LONG_REQUEST_SLOTS", slots), patch.object(routing, "_enqueue", reply):
             image = routing._forward(request, "b")
             assert isinstance(image, StreamingHttpResponse)

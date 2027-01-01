@@ -42,6 +42,12 @@ Status: Implemented
   dropdown directly below Project, with matching styling. Discover bare
   repositories, models and worktrees on that host. Side questions stay on
   the main chat's host.
+- `NS-version` The central server renders the form for every host. Show a
+  warning beside Execution host when the selected daemon runs a different
+  Git revision. Identify the host and both revisions. Warn if the version
+  cannot be verified. A revision difference alone does not block Start.
+  If the daemon lacks the required operations, keep the host picker
+  available, disable Start and explain how to upgrade.
 - `NS-sync` List all projects across execution hosts. For a project without a
   checkout on the selected host, show a red **Sync** button to the right of
   Project and disable Start session. Sync clones and links the checkout without
