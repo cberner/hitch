@@ -322,6 +322,7 @@ class HostTests(TestCase):
             patch("hitch.main.caches._start_models_refresh_thread"),
         ):
             page = self.client.get("/sessions/new/?host=a")
+            self.assertLess(page.content.index(b"data-new-session-project"), page.content.index(b'id="execution-host"'))
             self.assertContains(page, 'value="" selected disabled>Remote unavailable')
             self.assertNotContains(page, f'value="{self.project.pk}" selected')
             self.assertNotContains(page, 'value="__bare_repo__" selected')

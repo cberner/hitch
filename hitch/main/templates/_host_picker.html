@@ -1,5 +1,5 @@
 {% if host_ids %}
-<label class="page-meta">Execution host
+<label>Execution host
     <select id="execution-host">
         {% for host in host_ids %}
         <option value="{{ host }}"{% if host == current_host %} selected{% elif host in offline_hosts %} disabled{% endif %}>{{ host }}{% if host in offline_hosts %} (offline){% endif %}</option>

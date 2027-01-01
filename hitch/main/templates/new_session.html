@@ -280,7 +280,6 @@
                 <h1 class="page-title" id="new-session-title">Start a new session</h1>
                 <a class="new-session-close" href="{{ new_session_cancel_url }}" aria-label="Cancel new session" title="Cancel">&times;</a>
             </div>
-            {% if not btw %}{% include "_host_picker.html" %}{% endif %}
             {% if btw %}
             <p class="page-meta">Ask a side question about the <a href="{{ new_session_cancel_url }}">main chat</a>.</p>
             {% else %}
@@ -336,6 +335,7 @@
                         >&lt;bare repo&gt;</option>
                     </select>
                 </label>
+                {% if not btw %}{% include "_host_picker.html" %}{% endif %}
                 <div class="new-session-model-fields">
                     {% include "_model_effort_fields.html" %}
                 </div>
